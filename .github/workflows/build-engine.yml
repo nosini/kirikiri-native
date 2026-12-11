@@ -45,8 +45,8 @@ jobs:
       # Cache entries cannot be overwritten, and a tag can restore only its
       # own entries or main's: each run saves under a key of its own, and the
       # prefix restores the newest one. A manual run on main keeps tag builds warm.
-      - name: Cache vcpkg packages
-        uses: actions/cache@v6
+      - name: Restore vcpkg packages
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/vcpkg/archives
@@ -57,7 +57,17 @@ jobs:
             vcpkg-${{ runner.os }}-${{ runner.arch }}-v1-
 
       - name: Build krkrsdl3
+        id: build
         run: ./build/build-engine.sh
+
+      - name: Save vcpkg packages
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/vcpkg/archives
+            .vcpkg-downloads
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('build/build-engine.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check the engine
         run: |
