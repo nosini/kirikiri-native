@@ -1,8 +1,39 @@
+diff --git a/core/main/WindowManager.cpp b/core/main/WindowManager.cpp
+index a98b725..345b4d8 100644
+--- a/core/main/WindowManager.cpp
++++ b/core/main/WindowManager.cpp
+@@ -240,7 +240,7 @@ void KRKR_Trig_MouseDown(tTVPMouseButton mouseId, int x, int y)
+     _mouseBtn = mouseId;
+     _scancode[TVPConvertMouseBtnToVKCode(mouseId)] = 0x11;
+     TVPPostInputEvent(new tTVPOnMouseDownInputEvent(win, (x - tmp->xPos) / tmp->scale,
+-                                                    (y - tmp->yPos) / tmp->scale, mouseId,
++                                                    (y - tmp->yPos) / tmp->scaleY, mouseId,
+                                                     TVPGetCurrentShiftKeyState()));
+ }
+ //---------------------------------------------------------------------------
+@@ -254,7 +254,7 @@ void KRKR_Trig_MouseUp(tTVPMouseButton mouseId, int x, int y, bool generateClick
+         return;
+ 
+     int lx = (x - tmp->xPos) / tmp->scale;
+-    int ly = (y - tmp->yPos) / tmp->scale;
++    int ly = (y - tmp->yPos) / tmp->scaleY;
+ 
+     _mouseBtn = mouseId;
+     if (mouseId == mbLeft && generateClick)
+@@ -276,7 +276,7 @@ void KRKR_Trig_MouseMove(int x, int y)
+         return;
+ 
+     int lx = (x - tmp->xPos) / tmp->scale;
+-    int ly = (y - tmp->yPos) / tmp->scale;
++    int ly = (y - tmp->yPos) / tmp->scaleY;
+     TVPPostInputEvent(
+         new tTVPOnMouseMoveInputEvent(win, lx, ly, TVPGetCurrentShiftKeyState()), TVP_EPT_DISCARDABLE);
+     int pos = (ly << 16) + lx;
 diff --git a/core/render/TVPCompositor.cpp b/core/render/TVPCompositor.cpp
-index bc8695c..caa0e84 100644
+index bc8695c..b8ebf94 100644
 --- a/core/render/TVPCompositor.cpp
 +++ b/core/render/TVPCompositor.cpp
-@@ -133,15 +133,15 @@ void TVPDepartTexture(TVPSprite* sp)
+@@ -133,15 +133,16 @@ void TVPDepartTexture(TVPSprite* sp)
  }
  
  // 统一 letterbox 计算：保持宽高比地缩放并居中（所有后端共用同一套行为）
@@ -11,6 +42,7 @@ index bc8695c..caa0e84 100644
  {
      float currScale = std::min(((float)winWidth) / sp->width, ((float)winHeight) / sp->height);
      sp->scale = currScale;
++    sp->scaleY = currScale;
      sp->xPos = (winWidth - currScale * sp->width) / 2.0f;
 -    sp->yPos = (winHeight - currScale * sp->height) / 2.0f;
 +    sp->yPos = topInset + (winHeight - currScale * sp->height) / 2.0f;
@@ -21,7 +53,7 @@ index bc8695c..caa0e84 100644
  {
      iTVPRenderBackend* backend = TVPGetRenderBackend();
      if (!backend)
-@@ -150,6 +150,7 @@ void TVPRenderOnce(int winWidth, int winHeight)
+@@ -150,6 +151,7 @@ void TVPRenderOnce(int winWidth, int winHeight)
      backend->BeginFrame(winWidth, winHeight);
  
      const bool stretch = TVPGetStretchMode();
@@ -29,16 +61,17 @@ index bc8695c..caa0e84 100644
  
      // 绘制 currentSprite
      TVPSprite* retSpr = KRKR_Get_Current_Sprite();
-@@ -157,12 +158,16 @@ void TVPRenderOnce(int winWidth, int winHeight)
+@@ -157,12 +159,17 @@ void TVPRenderOnce(int winWidth, int winHeight)
      {
          if (stretch)
          {
 -            backend->DrawWindowTexture(retSpr->texture, 0.0f, 0.0f,
 -                                       (float)winWidth, (float)winHeight);
-+            // 入力側の pSprite->{xPos,yPos,scale} も描画位置に合わせる
++            // 入力側の pSprite->{xPos,yPos,scale,scaleY} も描画位置に合わせる
 +            retSpr->xPos = 0;
 +            retSpr->yPos = (float)topInset;
-+            retSpr->scale = 1.0f;
++            retSpr->scale = retSpr->width > 0 ? (float)winWidth / retSpr->width : 1.0f;
++            retSpr->scaleY = retSpr->height > 0 ? (float)contentHeight / retSpr->height : 1.0f;
 +            backend->DrawWindowTexture(retSpr->texture, 0.0f, (float)topInset,
 +                                       (float)winWidth, (float)contentHeight);
          }
@@ -49,7 +82,7 @@ index bc8695c..caa0e84 100644
              backend->DrawWindowTexture(retSpr->texture, retSpr->xPos, retSpr->yPos,
                                         retSpr->scale * retSpr->width, retSpr->scale * retSpr->height);
          }
-@@ -175,18 +180,29 @@ void TVPRenderOnce(int winWidth, int winHeight)
+@@ -175,18 +182,29 @@ void TVPRenderOnce(int winWidth, int winHeight)
          {
              if (stretch)
              {
@@ -130,7 +163,7 @@ index fa6eaad..1785997 100644
  
      vkCmdBindDescriptorSets(frameCommandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, windowPipelineLayout_, 0, 1,
 diff --git a/core/script/tjsNativeMenuItem.cpp b/core/script/tjsNativeMenuItem.cpp
-index 81351e0..b4bd7cd 100644
+index 81351e0..79887e5 100644
 --- a/core/script/tjsNativeMenuItem.cpp
 +++ b/core/script/tjsNativeMenuItem.cpp
 @@ -12,6 +12,26 @@
@@ -233,7 +266,24 @@ index 81351e0..b4bd7cd 100644
      // 	if(!MenuItem) return;
      // 	MenuItem->setRadioItem (b);
  }
-@@ -242,6 +272,7 @@ void tTJSNI_MenuItem::GetShortcut(ttstr& shortcut) const
+@@ -229,19 +259,21 @@ bool tTJSNI_MenuItem::GetRadio() const
+ //---------------------------------------------------------------------------
+ void tTJSNI_MenuItem::SetShortcut(const ttstr& shortcut)
+ {
+-    // if(!MenuItem) return;
+-    //	MenuItem->setShortCut (TextToShortCut(shortcut.AsAnsiString()));
++    Shortcut = shortcut;
++    MenuNotifyChanged();
++    // 	MenuItem->setShortCut (TextToShortCut(shortcut.AsAnsiString()));
+ }
+ //---------------------------------------------------------------------------
+ void tTJSNI_MenuItem::GetShortcut(ttstr& shortcut) const
+ {
+-    /*if(!MenuItem)*/ shortcut.Clear();
++    shortcut = Shortcut;
+     //	shortcut = ShortCutToText(MenuItem->getShortCut());
+ }
+ //---------------------------------------------------------------------------
  void tTJSNI_MenuItem::SetVisible(bool b)
  {
      IsVisible = b;
@@ -241,18 +291,30 @@ index 81351e0..b4bd7cd 100644
      // 	if(!MenuItem) return;
      // 	if(Window) Window->SetMenuBarVisible(b); else MenuItem->setVisible (b);
  }
-@@ -254,6 +285,10 @@ bool tTJSNI_MenuItem::GetVisible() const
+@@ -254,6 +286,22 @@ bool tTJSNI_MenuItem::GetVisible() const
  //---------------------------------------------------------------------------
  tjs_int tTJSNI_MenuItem::TrackPopup(tjs_uint32 flags, tjs_int x, tjs_int y) const
  {
 +    (void)flags;
 +#if defined(_KRKRSDL3_LINUX)
-+    krkrsdl3::TVPMenuInvoke(x, y, const_cast<tTJSNI_MenuItem*>(this));
++    // x, y はプライマリレイヤ座標。メニュー側はウィンドウ座標を要求するので、
++    // 描画に使っている sprite の変換 (KRKR_Trig_Mouse* の逆) で変換する。
++    // pSprite->yPos にはメニューバーのインセットが既に含まれている。
++    int wx = (int)x;
++    int wy = (int)y;
++    TVPWindow* win = TVPGetActiveWindow();
++    if (win && win->pSprite)
++    {
++        const TVPSprite* sp = win->pSprite;
++        wx = (int)(x * sp->scale + sp->xPos);
++        wy = (int)(y * sp->scaleY + sp->yPos);
++    }
++    krkrsdl3::TVPMenuInvoke(wx, wy, const_cast<tTJSNI_MenuItem*>(this));
 +#endif
      return 1;
  }
  
-@@ -379,6 +414,7 @@ void tTJSNI_BaseMenuItem::AddChild(tTJSNI_BaseMenuItem* item)
+@@ -379,6 +427,7 @@ void tTJSNI_BaseMenuItem::AddChild(tTJSNI_BaseMenuItem* item)
              item->Owner->AddRef();
          item->Parent = this;
      }
@@ -260,7 +322,7 @@ index 81351e0..b4bd7cd 100644
  }
  //---------------------------------------------------------------------------
  void tTJSNI_BaseMenuItem::RemoveChild(tTJSNI_BaseMenuItem* item)
-@@ -390,6 +426,7 @@ void tTJSNI_BaseMenuItem::RemoveChild(tTJSNI_BaseMenuItem* item)
+@@ -390,6 +439,7 @@ void tTJSNI_BaseMenuItem::RemoveChild(tTJSNI_BaseMenuItem* item)
              item->Owner->Release();
          item->Parent = NULL;
      }
@@ -268,6 +330,20 @@ index 81351e0..b4bd7cd 100644
  }
  //---------------------------------------------------------------------------
  iTJSDispatch2* tTJSNI_BaseMenuItem::GetChildrenArrayNoAddRef()
+diff --git a/environ/PlatformView.h b/environ/PlatformView.h
+index ba07328..d4fd9d3 100644
+--- a/environ/PlatformView.h
++++ b/environ/PlatformView.h
+@@ -27,7 +27,8 @@ struct TVPSprite
+     void* texture = nullptr;
+     int type = 0; // 0:窗口 1:modal 2:overlay
+     int xPos = 0, yPos = 0;
+-    float scale = 1.0;
++    float scale = 1.0;  // X 方向のスケール (マウス座標変換にも使う)
++    float scaleY = 1.0; // Y 方向のスケール (ストレッチモードでは scale と異なる)
+     int width = 0, height = 0;
+     bool isVisible = false;
+     // 纹理是否借用于外部（如 GPU 纹理别名）：借用的句柄不由 sprite 销毁
 diff --git a/environ/linux/linux_core.cpp b/environ/linux/linux_core.cpp
 index de4ad48..5c18dc0 100644
 --- a/environ/linux/linux_core.cpp
@@ -290,18 +366,10 @@ index de4ad48..5c18dc0 100644
  //---------------------------------------------------------------------------
  //---------------------------------------------------------------------------
 diff --git a/environ/sdl3/sdl3_app.cpp b/environ/sdl3/sdl3_app.cpp
-index 712d758..d01408b 100644
+index 712d758..f0ba08e 100644
 --- a/environ/sdl3/sdl3_app.cpp
 +++ b/environ/sdl3/sdl3_app.cpp
-@@ -9,6 +9,7 @@
- 
- #include <map>
- #include <vector>
-+#include <algorithm>
- #ifdef _KRKRSDL3_EMSCRIPTEN
- #include <emscripten.h>
- #endif
-@@ -21,6 +22,9 @@
+@@ -21,6 +21,9 @@
  #include "TVPSettings.h"
  #include "TVPCompositor.h"
  #include "TVPDebug.h"
@@ -311,7 +379,7 @@ index 712d758..d01408b 100644
  
  #include "backend/SWRenderBackend.h"
  #ifdef _KRKRSDL3_USE_OPENGL
-@@ -248,6 +252,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
+@@ -248,6 +251,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
      // 初始化时不显示
      SDL_HideWindow(tvp_window);
  
@@ -322,7 +390,7 @@ index 712d758..d01408b 100644
      // 启动游戏
      Application = new tTVPApplication;
      if (!::Application->StartApplication())
-@@ -671,6 +679,11 @@ void sendMouseScroll(int dx, int dy, float pX, float pY)
+@@ -671,6 +678,11 @@ void sendMouseScroll(int dx, int dy, float pX, float pY)
  
  SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
  {
@@ -334,14 +402,15 @@ index 712d758..d01408b 100644
      switch (event->type)
      {
          // 退出
-@@ -698,9 +711,15 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
+@@ -698,9 +710,16 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
          {
              if (event->key.scancode == SDL_SCANCODE_F1)
              {
 +#if defined(_KRKRSDL3_LINUX)
++                // SDL のマウス座標はウィンドウ座標 (メニューバーを含む)
 +                float mx = 0, my = 0;
 +                SDL_GetMouseState(&mx, &my);
-+                TVPInvokeMenu((int)mx, (int)my - krkrsdl3::TVPMenuBarHeight());
++                TVPInvokeMenu((int)mx, (int)my);
 +#else
                  int x = 0, y = 0;
                  SDL_GetWindowPosition(tvp_window, &x, &y);
@@ -355,11 +424,11 @@ index 712d758..d01408b 100644
      // 写入缓冲区
      int RW = 1280, RH = 720;
 +    int menuBarH = 0;
-+    SDL_GetWindowSize(tvp_window, &RW, &RH);
+     SDL_GetWindowSize(tvp_window, &RW, &RH);
 +#if defined(_KRKRSDL3_LINUX)
 +    // メニューバーのレイアウト/描画。ウィンドウサイズが変わる場合があるので取り直す。
 +    krkrsdl3::TVPMenuFrame(RW, RH);
-     SDL_GetWindowSize(tvp_window, &RW, &RH);
++    SDL_GetWindowSize(tvp_window, &RW, &RH);
 +    menuBarH = krkrsdl3::TVPMenuBarHeight();
 +#endif
      // 合成器完成渲染（清屏/绘制/呈现全部由当前渲染后端负责）
@@ -378,7 +447,7 @@ index 712d758..d01408b 100644
      // 后端先于上下文销毁（GL 后端析构需要上下文仍有效）
      krkrsdl3::TVPShutdownRenderBackend();
      if (tvp_glContext)
-@@ -876,21 +905,39 @@ std::string TVPGetWindowTitle()
+@@ -876,21 +905,34 @@ std::string TVPGetWindowTitle()
  
  void TVPSetWindowFullscreen(bool isFullscreen)
  {
@@ -400,14 +469,9 @@ index 712d758..d01408b 100644
  
  void TVPGetWindowSizeInPixels(int* w, int* h)
  {
++    // ウィンドウ全体のピクセルサイズ。メニューバー分も含む
++    // (呼び出し元の Vulkan スワップチェーンはウィンドウ全面を覆う)。
      SDL_GetWindowSizeInPixels(tvp_window, w, h);
-+#if defined(_KRKRSDL3_LINUX)
-+    int logicalW = 0, logicalH = 0;
-+    SDL_GetWindowSize(tvp_window, &logicalW, &logicalH);
-+    int bar = krkrsdl3::TVPMenuBarHeight();
-+    if (logicalH > 0 && bar > 0)
-+        *h = std::max(1, *h - (bar * *h) / logicalH);
-+#endif
  }
  
  void TVPSetWindowSize(int w, int h)
@@ -420,10 +484,10 @@ index 712d758..d01408b 100644
  
 diff --git a/environ/sdl3/sdl3_menu.cpp b/environ/sdl3/sdl3_menu.cpp
 new file mode 100644
-index 0000000..2f413b7
+index 0000000..5782263
 --- /dev/null
 +++ b/environ/sdl3/sdl3_menu.cpp
-@@ -0,0 +1,1561 @@
+@@ -0,0 +1,1880 @@
 +#include "tjsCommHead.h"
 +
 +#if defined(_KRKRSDL3_LINUX)
@@ -434,7 +498,9 @@ index 0000000..2f413b7
 +#include <SDL3_ttf/SDL_ttf.h>
 +
 +#include <algorithm>
++#include <cctype>
 +#include <cstdio>
++#include <cstdlib>
 +#include <cstring>
 +#include <string>
 +#include <vector>
@@ -462,6 +528,7 @@ index 0000000..2f413b7
 +std::vector<uint8_t> g_memoryFontData;
 +SDL_IOStream* g_memoryFontIo = nullptr;
 +bool g_ttfInited = false;
++bool g_fontInitFailed = false; // 初期化に失敗したら再試行しない (fc-match の繰り返しを避ける)
 +int g_fontHeight = 0;
 +
 +int g_barHeight = 0;
@@ -491,6 +558,8 @@ index 0000000..2f413b7
 +struct PopupRow
 +{
 +    int child = -1;
++    tTJSNI_MenuItem* item = nullptr; // child の実体 (行の再構築で変わり得る)
++    int serial = -1;                 // 行を作ったときの g_changeSerial
 +    bool separator = false;
 +    std::string label;
 +    int underlineStart = -1;
@@ -596,6 +665,19 @@ index 0000000..2f413b7
 +tTJSNI_MenuItem* ItemAt(tTJSNI_MenuItem* menu, int index)
 +{
 +    return const_cast<tTJSNI_MenuItem*>(ItemAt((const tTJSNI_MenuItem*)menu, index));
++}
++
++// item が menu の直接の子か (行の再構築で別項目に差し替わっていないか)
++bool IsChildOf(const tTJSNI_MenuItem* menu, const tTJSNI_MenuItem* item)
++{
++    if (!menu || !item)
++        return false;
++    for (const tTJSNI_BaseMenuItem* child : menu->GetChildren())
++    {
++        if (child == item)
++            return true;
++    }
++    return false;
 +}
 +
 +//---------------------------------------------------------------------------
@@ -715,10 +797,15 @@ index 0000000..2f413b7
 +{
 +    if (g_font)
 +        return true;
++    if (g_fontInitFailed)
++        return false;
 +    if (!g_ttfInited)
 +    {
 +        if (!TTF_Init())
++        {
++            g_fontInitFailed = true;
 +            return false;
++        }
 +        g_ttfInited = true;
 +    }
 +
@@ -766,12 +853,18 @@ index 0000000..2f413b7
 +        }
 +    }
 +    if (primary.empty())
++    {
++        g_fontInitFailed = true;
 +        return false;
++    }
 +
 +    const float size = 15.0f;
 +    g_font = TTF_OpenFont(primary.c_str(), size);
 +    if (!g_font)
++    {
++        g_fontInitFailed = true;
 +        return false;
++    }
 +
 +    if (!cjk.empty() && cjk != primary)
 +    {
@@ -1026,6 +1119,8 @@ index 0000000..2f413b7
 +
 +        PopupRow row;
 +        row.child = i;
++        row.item = child;
++        row.serial = g_changeSerial;
 +        if (caption == "-")
 +        {
 +            row.separator = true;
@@ -1042,6 +1137,13 @@ index 0000000..2f413b7
 +        {
 +            labelText = caption.substr(0, tab);
 +            row.shortcut = caption.substr(tab + 1);
++        }
++        else
++        {
++            // shortcut プロパティもキャプションのタブ以降と同様に表示する
++            ttstr shortcut;
++            child->GetShortcut(shortcut);
++            row.shortcut = shortcut.AsStdString();
 +        }
 +        Label label = StripMnemonic(labelText);
 +        row.label = label.text;
@@ -1096,6 +1198,9 @@ index 0000000..2f413b7
 +            g_levels.resize(i);
 +            break;
 +        }
++        // 行が再構築されて減った場合に備えて hover を範囲内へ
++        if (level.hover >= (int)level.rows.size())
++            level.hover = (int)level.rows.size() - 1;
 +
 +        int x = level.ax;
 +        int y = level.ay;
@@ -1144,7 +1249,8 @@ index 0000000..2f413b7
 +    for (int i = 0; i < (int)g_barEntries.size(); i++)
 +    {
 +        BarEntry& entry = g_barEntries[i];
-+        bool open = !g_levels.empty() && g_levels[0].menu == entry.item;
++        bool open =
++            !g_popupMode && !g_levels.empty() && g_levels[0].menu == entry.item;
 +        if (i == g_barHover || open)
 +            canvas.FillRect(entry.x, 1, entry.w, h - 2, kHoverBg);
 +        int textW = TextWidth(entry.label);
@@ -1296,6 +1402,7 @@ index 0000000..2f413b7
 +    g_levels.clear();
 +    g_barHover = -1;
 +    g_mouseDownInMenu = false;
++    g_popupMode = false;
 +    for (TVPSprite& sprite : g_levelSprites)
 +        sprite.isVisible = false;
 +}
@@ -1315,6 +1422,7 @@ index 0000000..2f413b7
 +    level.hover = -1;
 +    g_levels.push_back(level);
 +    g_barHover = barIndex;
++    g_popupMode = false;
 +}
 +
 +void OpenSubmenu(size_t parentIndex, int childIndex)
@@ -1337,15 +1445,37 @@ index 0000000..2f413b7
 +    g_levels.push_back(level);
 +}
 +
-+void ActivateRow(const PopupRow& row, tTJSNI_MenuItem* menu)
++// TJS 側のイベント配信 (OnClick) はここで即座に走ることがあるため、
++// 例外を SDL のイベントコールバックへ漏らさない。
++void PostMenuItemClick(tTJSNI_MenuItem* item)
 +{
-+    tTJSNI_MenuItem* item = ItemAt(menu, row.child);
 +    if (!item)
 +        return;
-+    bool enabled = row.enabled;
++    try
++    {
++        TVPPostInputEvent(new tTVPOnMenuItemClickInputEvent(item));
++    }
++    catch (...)
++    {
++    }
++}
++
++// 行が現在のメニュー内容と一致しているか (再構築前の古い行を弾く)
++bool RowIsCurrent(const Level& level, const PopupRow& row)
++{
++    return row.item && row.serial == g_changeSerial && IsChildOf(level.menu, row.item);
++}
++
++void ActivateRow(const PopupRow& row, tTJSNI_MenuItem* menu)
++{
++    // 行は前フレームの内容かもしれない。メニューが変わっていたら無視する。
++    if (!row.item || row.separator || row.serial != g_changeSerial ||
++        !IsChildOf(menu, row.item))
++        return;
++    bool enabled = EffectiveEnabled(row.item);
 +    CloseAll();
 +    if (enabled)
-+        TVPPostInputEvent(new tTVPOnMenuItemClickInputEvent(item));
++        PostMenuItemClick(row.item);
 +}
 +
 +void ActivateItem(tTJSNI_MenuItem* item)
@@ -1355,43 +1485,35 @@ index 0000000..2f413b7
 +    bool enabled = EffectiveEnabled(item);
 +    CloseAll();
 +    if (enabled)
-+        TVPPostInputEvent(new tTVPOnMenuItemClickInputEvent(item));
++        PostMenuItemClick(item);
 +}
 +
 +void MoveHover(int delta)
 +{
 +    if (g_levels.empty())
 +        return;
-+    size_t levelIndex = g_levels.size() - 1;
-+    if (g_levels[levelIndex].rows.empty())
++    // 最も深く開いているレベル内だけを移動する
++    // (子を持つ行でも Down ではサブメニューを開かない。Right/Enter で開く)
++    Level& level = g_levels.back();
++    int count = (int)level.rows.size();
++    if (count <= 0)
 +        return;
-+    int count = (int)g_levels[levelIndex].rows.size();
-+    int index = g_levels[levelIndex].hover;
++    int index = level.hover;
++    if (index < 0 || index >= count)
++        index = (delta > 0) ? -1 : 0;
 +    for (int step = 0; step < count; step++)
 +    {
 +        index += delta;
 +        if (index < 0)
 +            index = count - 1;
-+        if (index >= count)
++        else if (index >= count)
 +            index = 0;
-+        if (!g_levels[levelIndex].rows[index].separator)
++        if (!level.rows[index].separator)
 +            break;
 +    }
-+    if (index < 0 || index >= count || g_levels[levelIndex].rows[index].separator)
++    if (index < 0 || index >= count || level.rows[index].separator)
 +        return;
-+
-+    if (g_levels.size() > 1)
-+    {
-+        // サブメニューを閉じてから移動
-+        g_levels.resize(g_levels.size() - 1);
-+        for (size_t i = g_levels.size(); i < (size_t)kMaxLevels; i++)
-+            g_levelSprites[i].isVisible = false;
-+        levelIndex = g_levels.size() - 1;
-+    }
-+    g_levels[levelIndex].hover = index;
-+    const PopupRow& row = g_levels[levelIndex].rows[index];
-+    if (row.enabled && row.hasChildren)
-+        OpenSubmenu(levelIndex, row.child);
++    level.hover = index;
 +}
 +
 +void ActivateHovered()
@@ -1402,7 +1524,7 @@ index 0000000..2f413b7
 +    if (level.hover < 0 || level.hover >= (int)level.rows.size())
 +        return;
 +    const PopupRow row = level.rows[level.hover];
-+    if (!row.enabled)
++    if (row.separator || !row.enabled || !RowIsCurrent(level, row))
 +        return;
 +    if (row.hasChildren)
 +    {
@@ -1410,6 +1532,260 @@ index 0000000..2f413b7
 +        return;
 +    }
 +    ActivateRow(row, level.menu);
++}
++
++//---------------------------------------------------------------------------
++// ショートカット (アクセラレータ)
++//---------------------------------------------------------------------------
++struct ShortcutKey
++{
++    SDL_Keycode key = SDLK_UNKNOWN;
++    bool ctrl = false;
++    bool alt = false;
++    bool shift = false;
++};
++
++std::string TrimSpace(const std::string& text)
++{
++    size_t begin = 0, end = text.size();
++    while (begin < end && std::isspace((unsigned char)text[begin]))
++        begin++;
++    while (end > begin && std::isspace((unsigned char)text[end - 1]))
++        end--;
++    return text.substr(begin, end - begin);
++}
++
++std::string LowerAscii(const std::string& text)
++{
++    std::string out;
++    out.reserve(text.size());
++    for (char c : text)
++        out.push_back((char)std::tolower((unsigned char)c));
++    return out;
++}
++
++bool ParseKeyName(const std::string& name, SDL_Keycode& key)
++{
++    if (name.size() == 1)
++    {
++        char c = name[0];
++        if (c >= 'a' && c <= 'z')
++        {
++            key = (SDL_Keycode)c;
++            return true;
++        }
++        if (c >= 'A' && c <= 'Z')
++        {
++            key = (SDL_Keycode)(c - 'A' + 'a');
++            return true;
++        }
++        if (c >= '0' && c <= '9')
++        {
++            key = (SDL_Keycode)c;
++            return true;
++        }
++        return false;
++    }
++    const std::string lower = LowerAscii(name);
++    static const struct
++    {
++        const char* name;
++        SDL_Keycode key;
++    } names[] = {
++        {"space", SDLK_SPACE},        {"enter", SDLK_RETURN},      {"return", SDLK_RETURN},
++        {"esc", SDLK_ESCAPE},         {"escape", SDLK_ESCAPE},     {"tab", SDLK_TAB},
++        {"backspace", SDLK_BACKSPACE}, {"delete", SDLK_DELETE},     {"del", SDLK_DELETE},
++        {"insert", SDLK_INSERT},      {"ins", SDLK_INSERT},        {"home", SDLK_HOME},
++        {"end", SDLK_END},            {"pageup", SDLK_PAGEUP},     {"pgup", SDLK_PAGEUP},
++        {"pagedown", SDLK_PAGEDOWN},  {"pgdn", SDLK_PAGEDOWN},
++    };
++    for (const auto& entry : names)
++    {
++        if (lower == entry.name)
++        {
++            key = entry.key;
++            return true;
++        }
++    }
++    if (lower.size() >= 2 && lower[0] == 'f' && std::isdigit((unsigned char)lower[1]))
++    {
++        int number = std::atoi(lower.c_str() + 1);
++        if (number >= 1 && number <= 24)
++        {
++            key = (SDL_Keycode)(SDLK_F1 + (number - 1));
++            return true;
++        }
++    }
++    return false;
++}
++
++// "Ctrl+S" / "Shift+Ctrl+S" 形式を分解する。"+" 区切りの最後がキー。
++bool ParseShortcut(const std::string& text, ShortcutKey& out)
++{
++    if (text.empty())
++        return false;
++    size_t start = 0;
++    for (;;)
++    {
++        size_t plus = text.find('+', start);
++        std::string token = TrimSpace(text.substr(
++            start, plus == std::string::npos ? std::string::npos : plus - start));
++        if (token.empty())
++            return false;
++        if (plus == std::string::npos)
++            return ParseKeyName(token, out.key);
++        std::string lower = LowerAscii(token);
++        if (lower == "ctrl" || lower == "control")
++            out.ctrl = true;
++        else if (lower == "alt")
++            out.alt = true;
++        else if (lower == "shift")
++            out.shift = true;
++        else
++            return false;
++        start = plus + 1;
++    }
++}
++
++// shortcut プロパティが無ければキャプションのタブ以降を使う。
++std::string ShortcutTextOf(const tTJSNI_MenuItem* item)
++{
++    ttstr shortcut;
++    item->GetShortcut(shortcut);
++    std::string text = shortcut.AsStdString();
++    if (!text.empty())
++        return text;
++    std::string caption = CaptionOf(item);
++    size_t tab = caption.find('\t');
++    if (tab == std::string::npos)
++        return std::string();
++    return caption.substr(tab + 1);
++}
++
++bool ShortcutMatches(const tTJSNI_MenuItem* item, const SDL_KeyboardEvent& key)
++{
++    ShortcutKey parsed;
++    if (!ParseShortcut(ShortcutTextOf(item), parsed))
++        return false;
++    const bool ctrl = (key.mod & SDL_KMOD_CTRL) != 0;
++    const bool alt = (key.mod & SDL_KMOD_ALT) != 0;
++    const bool shift = (key.mod & SDL_KMOD_SHIFT) != 0;
++    return parsed.key == key.key && parsed.ctrl == ctrl && parsed.alt == alt &&
++           parsed.shift == shift;
++}
++
++bool FindShortcutTarget(tTJSNI_MenuItem* menu,
++                        const SDL_KeyboardEvent& key,
++                        tTJSNI_MenuItem*& target,
++                        int depth = 0)
++{
++    if (!menu || depth > 32)
++        return false;
++    for (int i = 0; i < (int)menu->GetChildren().size(); i++)
++    {
++        tTJSNI_MenuItem* child = ItemAt(menu, i);
++        if (!child || !EffectiveVisible(child))
++            continue;
++        std::string caption = CaptionOf(child);
++        if (caption.empty() || caption == "+" || caption == "-")
++            continue;
++        if (child->GetChildren().empty())
++        {
++            if (EffectiveEnabled(child) && ShortcutMatches(child, key))
++            {
++                target = child;
++                return true;
++            }
++            continue;
++        }
++        if (FindShortcutTarget(child, key, target, depth + 1))
++            return true;
++    }
++    return false;
++}
++
++// バー表示中のみ有効。無効/不一致なら false を返し、キーはゲームへ渡す。
++bool ProcessMenuAccelerator(const SDL_KeyboardEvent& key)
++{
++    if (g_fullscreen || g_barHeight <= 0)
++        return false;
++    tTJSNI_MenuItem* root = GetRootMenu();
++    if (!root || !root->GetVisible())
++        return false;
++    tTJSNI_MenuItem* target = nullptr;
++    if (!FindShortcutTarget(root, key, target) || !target)
++        return false;
++    PostMenuItemClick(target);
++    return true;
++}
++
++// ゲームが Window のプロパティとして公開しているメニュー項目 (KAG の
++// kag.quickSaveMenu など) を素の文字キーで直接実行する。項目が無い・
++// MenuItem でない・無効なら false を返し、キーはゲームへ渡す。
++// KRKR_MENU_DIRECT_KEYS=0 で無効にできる。
++tTJSNI_MenuItem* WindowMenuItemProperty(const char* property)
++{
++    TVPWindow* window = TVPMainWindow;
++    if (!window)
++        return nullptr;
++    iTJSDispatch2* objthis = window->GetOwnerNoAddRef();
++    if (!objthis)
++        return nullptr;
++    try
++    {
++        ttstr name(property);
++        tTJSVariant value;
++        if (TJS_FAILED(objthis->PropGet(0, name.c_str(), nullptr, &value, objthis)))
++            return nullptr;
++        if (value.Type() != tvtObject)
++            return nullptr;
++        iTJSDispatch2* obj = value.AsObjectNoAddRef();
++        if (!obj)
++            return nullptr;
++        tTJSNI_MenuItem* item = nullptr;
++        if (TJS_FAILED(obj->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_MenuItem::ClassID,
++                                                  (iTJSNativeInstance**)&item)))
++            return nullptr;
++        return item;
++    }
++    catch (...)
++    {
++        return nullptr;
++    }
++}
++
++bool DirectKeysEnabled()
++{
++    const char* env = SDL_getenv("KRKR_MENU_DIRECT_KEYS");
++    return !(env && env[0] == '0');
++}
++
++bool ProcessDirectKeyAction(const SDL_KeyboardEvent& key)
++{
++    const bool plain = (key.mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL | SDL_KMOD_GUI |
++                                   SDL_KMOD_SHIFT)) == 0;
++    if (!plain || key.repeat || !DirectKeysEnabled())
++        return false;
++    static const struct
++    {
++        SDL_Keycode key;
++        const char* property;
++    } actions[] = {
++        {SDLK_V, "voiceRepeatMenu"}, {SDLK_O, "showHistoryMenu"}, {SDLK_S, "saveMenuItem"},
++        {SDLK_L, "loadMenuItem"},    {SDLK_Q, "quickSaveMenu"},   {SDLK_W, "quickLoadMenu"},
++    };
++    for (const auto& action : actions)
++    {
++        if (action.key != key.key)
++            continue;
++        tTJSNI_MenuItem* item = WindowMenuItemProperty(action.property);
++        if (!item || !EffectiveEnabled(item))
++            return false;
++        CloseAll();
++        PostMenuItemClick(item);
++        return true;
++    }
++    return false;
 +}
 +
 +//---------------------------------------------------------------------------
@@ -1467,7 +1843,7 @@ index 0000000..2f413b7
 +        if (row >= 0)
 +        {
 +            const PopupRow& r = level.rows[row];
-+            if (r.enabled && r.hasChildren)
++            if (r.enabled && r.hasChildren && RowIsCurrent(level, r))
 +            {
 +                if (g_levels.size() == (size_t)found + 1)
 +                    OpenSubmenu(found, r.child);
@@ -1479,7 +1855,10 @@ index 0000000..2f413b7
 +    }
 +
 +    g_barHover = barIndex;
-+    return barIndex >= 0;
++    if (barIndex >= 0)
++        return true;
++    // バーの何もない部分: ホバーを消してクリック/移動をゲームへ渡さない
++    return g_barHeight > 0 && y >= 0 && y < g_barHeight;
 +}
 +
 +bool ProcessMouseButton(const SDL_Event& event, int x, int y)
@@ -1503,6 +1882,7 @@ index 0000000..2f413b7
 +            return true;
 +        }
 +
++        // バーの何もない部分 (最後のタイトルの右) も消費する
 +        if (!g_levels.empty())
 +        {
 +            for (int i = (int)g_levels.size() - 1; i >= 0; i--)
@@ -1513,6 +1893,8 @@ index 0000000..2f413b7
 +                if (rowIndex >= 0)
 +                {
 +                    const PopupRow row = g_levels[i].rows[rowIndex];
++                    if (!RowIsCurrent(g_levels[i], row))
++                        return true;
 +                    if (!row.enabled)
 +                        return true;
 +                    if (row.hasChildren)
@@ -1524,6 +1906,11 @@ index 0000000..2f413b7
 +                return true;
 +            }
 +            CloseAll();
++            g_mouseDownInMenu = true;
++            return true;
++        }
++        if (g_barHeight > 0 && y >= 0 && y < g_barHeight)
++        {
 +            g_mouseDownInMenu = true;
 +            return true;
 +        }
@@ -1562,6 +1949,9 @@ index 0000000..2f413b7
 +    if (fullscreen)
 +    {
 +        CloseAll();
++        // フルスクリーン中はバーを出さないので Alt+ニーモニック用の項目も消す
++        g_barEntries.clear();
++        g_barHover = -1;
 +        g_savedBarH = g_windowBarH;
 +        g_windowBarH = 0;
 +    }
@@ -1624,14 +2014,10 @@ index 0000000..2f413b7
 +
 +    int w = 0, h = 0;
 +    SDL_GetWindowSize(g_window, &w, &h);
-+    int clientH = h - g_barHeight;
-+    if (clientH < 1)
-+        clientH = h;
 +
-+    // クライアント座標。ウィンドウ外やメニューバー上なら左上へ寄せる。
++    // ウィンドウ座標 (左上原点)。ウィンドウ外なら内側へ寄せる。
 +    int px = std::max(0, std::min(x, std::max(0, w - 120)));
-+    int py = std::max(0, std::min(y + g_barHeight, std::max(0, h - 40)));
-+    (void)clientH;
++    int py = std::max(0, std::min(y, std::max(0, h - 40)));
 +
 +    g_levels.clear();
 +    g_popupMode = true;
@@ -1658,7 +2044,12 @@ index 0000000..2f413b7
 +        wantBar = BuildBarLayout(winWidth);
 +    }
 +    if (!wantBar)
++    {
 +        g_barHeight = 0;
++        // 隠れた/フルスクリーン中のバー項目を Alt+ニーモニックが参照しないように
++        g_barEntries.clear();
++        g_barHover = -1;
++    }
 +
 +    // クライアント領域がメニューバーの分だけ狭くならないよう、
 +    // ウィンドウ自体を barHeight だけ高くする。
@@ -1684,7 +2075,21 @@ index 0000000..2f413b7
 +
 +    if (g_barHeight > 0)
 +    {
-+        int key = g_changeSerial * 131 + g_barHover * 17 + winWidth * 3 + g_barHeight;
++        // 開いているメニュー (タイトルのハイライト) もキーに含める
++        int openIndex = -1;
++        if (!g_popupMode && !g_levels.empty())
++        {
++            for (int i = 0; i < (int)g_barEntries.size(); i++)
++            {
++                if (g_barEntries[i].item == g_levels[0].menu)
++                {
++                    openIndex = i;
++                    break;
++                }
++            }
++        }
++        int key = g_changeSerial * 131 + g_barHover * 17 + winWidth * 3 + g_barHeight +
++                  (openIndex + 1) * 7 + (g_popupMode ? 3 : 0);
 +        if (g_barRenderKey != key || !g_barSprite.texture || g_barSpriteW != winWidth ||
 +            g_barSpriteH != g_barHeight || !g_barSprite.isVisible)
 +        {
@@ -1713,241 +2118,218 @@ index 0000000..2f413b7
 +    }
 +}
 +
-+// ゲーム側が Window オブジェクトに公開しているメニュー項目を直接実行する。
-+// (例: kag.quickSaveMenu / kag.saveMenuItem)
-+bool InvokeWindowMenuAction(const char* property)
-+{
-+    TVPWindow* window = TVPMainWindow;
-+    if (!window)
-+        return false;
-+    iTJSDispatch2* objthis = window->GetOwnerNoAddRef();
-+    if (!objthis)
-+        return false;
-+    ttstr name(property);
-+    tTJSVariant value;
-+    if (TJS_FAILED(objthis->PropGet(0, name.c_str(), nullptr, &value, objthis)))
-+        return false;
-+    iTJSDispatch2* obj = value.AsObjectNoAddRef();
-+    if (!obj)
-+        return false;
-+    tTJSNI_MenuItem* item = nullptr;
-+    if (TJS_FAILED(obj->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_MenuItem::ClassID,
-+                                              (iTJSNativeInstance**)&item)) ||
-+        !item)
-+        return false;
-+    if (!EffectiveEnabled(item))
-+        return true; // the action exists but is disabled; don't send the key on
-+    CloseAll();
-+    TVPPostInputEvent(new tTVPOnMenuItemClickInputEvent(item));
-+    return true;
-+}
-+
-+bool ProcessDirectKeyAction(char key)
-+{
-+    static const struct
-+    {
-+        char key;
-+        const char* property;
-+    } actions[] = {
-+        {'v', "voiceRepeatMenu"}, {'o', "showHistoryMenu"},  {'s', "saveMenuItem"},
-+        {'l', "loadMenuItem"},    {'q', "quickSaveMenu"},    {'w', "quickLoadMenu"},
-+    };
-+    for (const auto& action : actions)
-+    {
-+        if (action.key == key)
-+            return InvokeWindowMenuAction(action.property);
-+    }
-+    return false;
-+}
-+
++//---------------------------------------------------------------------------
++// イベント
++//---------------------------------------------------------------------------
 +bool TVPMenuProcessEvent(const SDL_Event& event)
 +{
 +    if (!g_window || !InitFont())
 +        return false;
 +
-+    switch (event.type)
++    try
 +    {
-+        case SDL_EVENT_MOUSE_MOTION:
++        switch (event.type)
 +        {
-+            int w = 0, h = 0;
-+            SDL_GetWindowSize(g_window, &w, &h);
-+            return ProcessMouseMotion((int)event.motion.x, (int)event.motion.y, w, h);
-+        }
-+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
-+        case SDL_EVENT_MOUSE_BUTTON_UP:
-+        {
-+            int x = (int)event.button.x;
-+            int y = (int)event.button.y;
-+            if (g_barHeight > 0 || !g_levels.empty())
-+                return ProcessMouseButton(event, x, y);
-+            return false;
-+        }
-+        case SDL_EVENT_MOUSE_WHEEL:
-+            return !g_levels.empty();
-+        case SDL_EVENT_KEY_DOWN:
-+        case SDL_EVENT_KEY_UP:
-+        {
-+            if (event.type == SDL_EVENT_KEY_UP)
-+                return !g_levels.empty();
-+
-+            const SDL_Keymod mod = (SDL_Keymod)event.key.mod;
-+            const bool alt = (mod & SDL_KMOD_ALT) != 0;
-+            const bool plain = (mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL | SDL_KMOD_GUI |
-+                                       SDL_KMOD_SHIFT)) == 0;
-+            char keyChar = 0;
-+            if (event.key.key >= SDLK_A && event.key.key <= SDLK_Z)
-+                keyChar = (char)event.key.key;
-+
-+            if (g_levels.empty())
++            case SDL_EVENT_MOUSE_MOTION:
 +            {
-+                // ゲームのメニュー項目に割り当てられた直接キー
-+                if (plain && !event.key.repeat && keyChar &&
-+                    ProcessDirectKeyAction(keyChar))
-+                    return true;
-+                // Alt+ニーモニックでトップレベルメニューを開く/実行する
-+                if (alt && keyChar)
-+                {
-+                    for (int i = 0; i < (int)g_barEntries.size(); i++)
-+                    {
-+                        if (g_barEntries[i].mnemonic != keyChar || !g_barEntries[i].item)
-+                            continue;
-+                        if (g_barEntries[i].item->GetChildren().empty())
-+                            ActivateItem(g_barEntries[i].item);
-+                        else
-+                            OpenBarTitle(i);
-+                        return true;
-+                    }
-+                }
++                int w = 0, h = 0;
++                SDL_GetWindowSize(g_window, &w, &h);
++                return ProcessMouseMotion((int)event.motion.x, (int)event.motion.y, w, h);
++            }
++            case SDL_EVENT_MOUSE_BUTTON_DOWN:
++            case SDL_EVENT_MOUSE_BUTTON_UP:
++            {
++                int x = (int)event.button.x;
++                int y = (int)event.button.y;
++                if (g_barHeight > 0 || !g_levels.empty())
++                    return ProcessMouseButton(event, x, y);
 +                return false;
 +            }
-+
-+            // メニュー表示中のキー。Alt+ニーモニックだけメニュー操作に使い、
-+            // 素の文字キーはゲームのショートカット (R=backlog など) を優先する。
-+            if (keyChar)
++            case SDL_EVENT_MOUSE_WHEEL:
++                return !g_levels.empty();
++            case SDL_EVENT_KEY_DOWN:
++            case SDL_EVENT_KEY_UP:
 +            {
-+                if (!alt)
++                if (event.type == SDL_EVENT_KEY_UP)
++                    return !g_levels.empty();
++
++                const SDL_Keymod mod = (SDL_Keymod)event.key.mod;
++                const bool alt = (mod & SDL_KMOD_ALT) != 0;
++                char keyChar = 0;
++                if (event.key.key >= SDLK_A && event.key.key <= SDLK_Z)
++                    keyChar = (char)event.key.key;
++
++                if (g_levels.empty())
 +                {
-+                    CloseAll();
-+                    if (ProcessDirectKeyAction(keyChar))
++                    // Window.menu のショートカット (アクセラレータ)
++                    if (!event.key.repeat && ProcessMenuAccelerator(event.key))
 +                        return true;
-+                    return false; // game handles R/F/A/B/...
-+                }
-+                if (!g_popupMode)
-+                {
-+                    for (int i = 0; i < (int)g_barEntries.size(); i++)
++                    if (ProcessDirectKeyAction(event.key))
++                        return true;
++                    // Alt+ニーモニックでトップレベルメニューを開く/実行する
++                    if (alt && keyChar)
 +                    {
-+                        if (g_barEntries[i].mnemonic != keyChar || !g_barEntries[i].item)
++                        for (int i = 0; i < (int)g_barEntries.size(); i++)
++                        {
++                            if (g_barEntries[i].mnemonic != keyChar || !g_barEntries[i].item)
++                                continue;
++                            if (g_barEntries[i].item->GetChildren().empty())
++                                ActivateItem(g_barEntries[i].item);
++                            else
++                                OpenBarTitle(i);
++                            return true;
++                        }
++                    }
++                    return false;
++                }
++
++                // メニュー表示中のキー。Alt+ニーモニックだけメニュー操作に使い、
++                // 素の文字キーはゲームのショートカット (R=backlog など) を優先する。
++                if (keyChar)
++                {
++                    if (!alt)
++                    {
++                        CloseAll();
++                        // アクセラレータに一致したときだけメニュー側で消費する
++                        if (ProcessMenuAccelerator(event.key))
++                            return true;
++                        if (ProcessDirectKeyAction(event.key))
++                            return true;
++                        return false; // game handles R/F/A/B/...
++                    }
++                    if (!g_popupMode)
++                    {
++                        for (int i = 0; i < (int)g_barEntries.size(); i++)
++                        {
++                            if (g_barEntries[i].mnemonic != keyChar || !g_barEntries[i].item)
++                                continue;
++                            if (g_barEntries[i].item->GetChildren().empty())
++                                ActivateItem(g_barEntries[i].item);
++                            else
++                                OpenBarTitle(i);
++                            return true;
++                        }
++                    }
++                    size_t levelIndex = g_levels.size() - 1;
++                    tTJSNI_MenuItem* menu = g_levels[levelIndex].menu;
++                    for (const PopupRow& source : g_levels[levelIndex].rows)
++                    {
++                        if (source.separator || source.mnemonic != keyChar)
 +                            continue;
-+                        if (g_barEntries[i].item->GetChildren().empty())
-+                            ActivateItem(g_barEntries[i].item);
++                        if (!RowIsCurrent(g_levels[levelIndex], source))
++                            return true;
++                        PopupRow row = source;
++                        if (!row.enabled)
++                            return true;
++                        if (row.hasChildren)
++                            OpenSubmenu(levelIndex, row.child);
 +                        else
-+                            OpenBarTitle(i);
++                            ActivateRow(row, menu);
 +                        return true;
 +                    }
 +                }
-+                size_t levelIndex = g_levels.size() - 1;
-+                tTJSNI_MenuItem* menu = g_levels[levelIndex].menu;
-+                for (const PopupRow& source : g_levels[levelIndex].rows)
-+                {
-+                    if (source.separator || source.mnemonic != keyChar)
-+                        continue;
-+                    PopupRow row = source;
-+                    if (!row.enabled)
-+                        return true;
-+                    if (row.hasChildren)
-+                        OpenSubmenu(levelIndex, row.child);
-+                    else
-+                        ActivateRow(row, menu);
-+                    return true;
-+                }
-+            }
 +
-+            switch (event.key.key)
-+            {
-+                case SDLK_ESCAPE:
-+                    if (g_popupMode)
-+                        CloseAll();
-+                    else if (g_levels.size() > 1)
-+                    {
-+                        g_levels.resize(g_levels.size() - 1);
-+                        for (size_t i = g_levels.size(); i < (size_t)kMaxLevels; i++)
-+                            g_levelSprites[i].isVisible = false;
-+                    }
-+                    else
-+                        CloseAll();
-+                    return true;
-+                case SDLK_UP:
-+                    MoveHover(-1);
-+                    return true;
-+                case SDLK_DOWN:
-+                    MoveHover(1);
-+                    return true;
-+                case SDLK_RETURN:
-+                case SDLK_KP_ENTER:
-+                case SDLK_SPACE:
-+                    ActivateHovered();
-+                    return true;
-+                case SDLK_LEFT:
-+                    if (!g_popupMode && !g_levels.empty())
-+                    {
-+                        int current = -1;
-+                        for (int i = 0; i < (int)g_barEntries.size(); i++)
++                switch (event.key.key)
++                {
++                    case SDLK_ESCAPE:
++                        if (g_popupMode)
++                            CloseAll();
++                        else if (g_levels.size() > 1)
 +                        {
-+                            if (g_barEntries[i].item == g_levels[0].menu)
++                            g_levels.resize(g_levels.size() - 1);
++                            for (size_t i = g_levels.size(); i < (size_t)kMaxLevels; i++)
++                                g_levelSprites[i].isVisible = false;
++                        }
++                        else
++                            CloseAll();
++                        return true;
++                    case SDLK_UP:
++                        MoveHover(-1);
++                        return true;
++                    case SDLK_DOWN:
++                        MoveHover(1);
++                        return true;
++                    case SDLK_RETURN:
++                    case SDLK_KP_ENTER:
++                    case SDLK_SPACE:
++                        ActivateHovered();
++                        return true;
++                    case SDLK_LEFT:
++                        // サブメニューが開いていれば 1 段だけ閉じる。タイトル移動は最上位のみ。
++                        if (g_levels.size() > 1)
++                        {
++                            g_levels.resize(g_levels.size() - 1);
++                            for (size_t i = g_levels.size(); i < (size_t)kMaxLevels; i++)
++                                g_levelSprites[i].isVisible = false;
++                            return true;
++                        }
++                        if (!g_popupMode && !g_levels.empty())
++                        {
++                            int current = -1;
++                            for (int i = 0; i < (int)g_barEntries.size(); i++)
 +                            {
-+                                current = i;
-+                                break;
++                                if (g_barEntries[i].item == g_levels[0].menu)
++                                {
++                                    current = i;
++                                    break;
++                                }
++                            }
++                            if (current >= 0)
++                                OpenBarTitle((current + (int)g_barEntries.size() - 1) %
++                                             (int)g_barEntries.size());
++                            return true;
++                        }
++                        if (g_popupMode)
++                            CloseAll();
++                        return true;
++                    case SDLK_RIGHT:
++                        if (!g_levels.empty())
++                        {
++                            const Level& level = g_levels.back();
++                            if (level.hover >= 0 && level.hover < (int)level.rows.size())
++                            {
++                                const PopupRow row = level.rows[level.hover];
++                                if (row.enabled && row.hasChildren &&
++                                    RowIsCurrent(level, row))
++                                {
++                                    OpenSubmenu(g_levels.size() - 1, row.child);
++                                    return true;
++                                }
 +                            }
 +                        }
-+                        if (current >= 0)
-+                            OpenBarTitle((current + (int)g_barEntries.size() - 1) %
-+                                         (int)g_barEntries.size());
-+                        return true;
-+                    }
-+                    if (g_levels.size() > 1)
-+                    {
-+                        g_levels.resize(g_levels.size() - 1);
-+                        for (size_t i = g_levels.size(); i < (size_t)kMaxLevels; i++)
-+                            g_levelSprites[i].isVisible = false;
-+                    }
-+                    else if (g_popupMode)
-+                        CloseAll();
-+                    return true;
-+                case SDLK_RIGHT:
-+                    if (!g_popupMode && !g_levels.empty() &&
-+                        g_levels.back().hover >= 0)
-+                    {
-+                        const PopupRow& row = g_levels.back().rows[g_levels.back().hover];
-+                        if (row.enabled && row.hasChildren)
-+                            OpenSubmenu(g_levels.size() - 1, row.child);
-+                        return true;
-+                    }
-+                    if (!g_popupMode && !g_levels.empty())
-+                    {
-+                        int current = -1;
-+                        for (int i = 0; i < (int)g_barEntries.size(); i++)
++                        // 子を持たない行では Windows と同様に次のタイトルへ移る
++                        if (!g_popupMode && !g_levels.empty())
 +                        {
-+                            if (g_barEntries[i].item == g_levels[0].menu)
++                            int current = -1;
++                            for (int i = 0; i < (int)g_barEntries.size(); i++)
 +                            {
-+                                current = i;
-+                                break;
++                                if (g_barEntries[i].item == g_levels[0].menu)
++                                {
++                                    current = i;
++                                    break;
++                                }
 +                            }
++                            if (current >= 0)
++                                OpenBarTitle((current + 1) % (int)g_barEntries.size());
++                            return true;
 +                        }
-+                        if (current >= 0)
-+                            OpenBarTitle((current + 1) % (int)g_barEntries.size());
 +                        return true;
-+                    }
-+                    return true;
-+                default:
-+                    return true;
++                    default:
++                        return true;
++                }
 +            }
++            case SDL_EVENT_WINDOW_FOCUS_LOST:
++                if (!g_levels.empty() || g_barHover >= 0)
++                    CloseAll();
++                return false;
++            default:
++                return false;
 +        }
-+        case SDL_EVENT_WINDOW_FOCUS_LOST:
-+            if (!g_levels.empty() || g_barHover >= 0)
-+                CloseAll();
-+            return false;
-+        default:
-+            return false;
++    }
++    catch (...)
++    {
++        // TJS 由来の例外を SDL のイベントコールバックへ漏らさない
++        return false;
 +    }
 +}
 +
@@ -1979,6 +2361,7 @@ index 0000000..2f413b7
 +        g_memoryFontIo = nullptr;
 +    }
 +    g_memoryFontData.clear();
++    g_fontInitFailed = false;
 +    g_window = nullptr;
 +}
 +
@@ -1987,7 +2370,7 @@ index 0000000..2f413b7
 +#endif // _KRKRSDL3_LINUX
 diff --git a/environ/sdl3/sdl3_menu.h b/environ/sdl3/sdl3_menu.h
 new file mode 100644
-index 0000000..5c42a2c
+index 0000000..0eac988
 --- /dev/null
 +++ b/environ/sdl3/sdl3_menu.h
 @@ -0,0 +1,45 @@
@@ -2029,7 +2412,7 @@ index 0000000..5c42a2c
 +void TVPMenuSetFullscreen(bool fullscreen);
 +
 +// TJS の MenuItem.popup / F1 からポップアップを開く。
-+// x, y はクライアント座標 (メニューバーの下が原点)。item が NULL なら
++// x, y はウィンドウ座標 (左上原点、メニューバーを含む)。item が NULL なら
 +// メインウィンドウのルートメニューを使う。
 +void TVPMenuInvoke(int x, int y, void* item);
 +

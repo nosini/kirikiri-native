@@ -51,10 +51,12 @@ layout is only needed for unpacked and translated trees.
   fullscreen. `Alt`+mnemonic opens or activates the matching top-level item and
   selects mnemonics inside an open menu. Top-level leaf items are clickable
   directly. Plain letters always stay with the game (`R` = backlog), even while
-  a menu is open; menu actions exposed as window properties (`quickSaveMenu`,
-  `quickLoadMenu`, `saveMenuItem`, `loadMenuItem`, `voiceRepeatMenu`,
-  `showHistoryMenu`) get direct keys Q/W/S/L/V/O, and disabled actions consume
-  the key. `-dump` and `AutoTest.capture` see the game texture only, so
+  a menu is open. `MenuItem.shortcut` (or the caption text after a tab) works
+  as an accelerator while the bar is shown. Menu actions exposed as window
+  properties (`quickSaveMenu`, `quickLoadMenu`, `saveMenuItem`,
+  `loadMenuItem`, `voiceRepeatMenu`, `showHistoryMenu`) get direct keys
+  Q/W/S/L/V/O; a disabled or missing action leaves the key to the game, and
+  `KRKR_MENU_DIRECT_KEYS=0` turns the direct keys off. `-dump` and `AutoTest.capture` see the game texture only, so
   screenshots contain no bar.
 - **Composite Y origin (GL/Vulkan).** The compositor passes top-left pixel
   coordinates to `DrawWindowTexture`, but the GL and Vulkan window shaders
