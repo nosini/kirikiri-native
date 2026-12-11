@@ -16,6 +16,9 @@ VCPKG_ROOT=${VCPKG_ROOT:-$out/vcpkg}
 export VCPKG_ROOT
 
 mkdir -p "$out"
+if [ -n "${VCPKG_DOWNLOADS:-}" ]; then
+    mkdir -p "$VCPKG_DOWNLOADS"
+fi
 
 if [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
     git clone https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
