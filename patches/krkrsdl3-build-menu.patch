@@ -1,0 +1,12 @@
+diff --git a/cmake/cmake_environ.txt b/cmake/cmake_environ.txt
+index 5fef832..447bd4a 100644
+--- a/cmake/cmake_environ.txt
++++ b/cmake/cmake_environ.txt
+@@ -37,6 +37,7 @@ elseif(LINUX)
+     list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/unix/unix_sysinfo.cpp)
+     list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_file.cpp)
+     list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_input.cpp)
++    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_menu.cpp)
+     list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_thread.cpp)
+     list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_audio.cpp)
+ elseif(EMSCRIPTEN)

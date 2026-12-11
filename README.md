@@ -66,6 +66,13 @@ come from fontconfig's `sans:lang=ja` match,
 beside the engine to make the bundled CJK fallback available where the
 host's fonts are not, such as in a container.
 
+Menu actions that the game exposes as window properties (`quickSaveMenu`,
+`quickLoadMenu`, `saveMenuItem`, `loadMenuItem`, `voiceRepeatMenu`,
+`showHistoryMenu`) also have direct keys: Q quick save, W quick load, S save,
+L load, V replay voice, O backlog. `Alt`+letter opens the matching top-level
+menu or selects its item inside an open menu; plain letters remain game keys,
+so R keeps showing the backlog even after the bar was used.
+
 ## Preparing a game
 
 1. Unpack the archives. `tools/xp3extract.py` handles KiriKiri XP3 v1 and v2,

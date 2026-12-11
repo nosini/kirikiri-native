@@ -40,12 +40,31 @@ layout is only needed for unpacked and translated trees.
 
 ## Engine quirks
 
-- **No window menu.** KAG3 builds the `MenuItem` tree (System, Text Display,
+- **Window menu.** KAG3 builds the `MenuItem` tree (System, Text Display,
   Bookmarks, Display, Help, Debug, plus per-title additions) in
-  `system/Menus.tjs`. `core/script/tjsNativeMenuItem.cpp` keeps the class and
-  its enabled/checked/click logic, but the native menu wiring is commented out;
-  nothing is drawn off Windows. Key handlers in `system/override.tjs` and the
-  game's right-click menu still reach the same actions.
+  `system/Menus.tjs`. Windows shows it as a Win32 popup and Android as a dialog;
+  Linux draws an SDL3 menu bar in `environ/sdl3/sdl3_menu.cpp`. The bar gets its
+  own window space (the client area is offset by the bar height), dropdowns and
+  overlays are composited as sprites, and text is rendered with SDL3_ttf. The
+  root `menu.visible`, fullscreen transitions and item destruction update the
+  bar; `F1` and `MenuItem.popup` open the tree at the pointer, also in
+  fullscreen. `Alt`+mnemonic opens or activates the matching top-level item and
+  selects mnemonics inside an open menu. Top-level leaf items are clickable
+  directly. Plain letters always stay with the game (`R` = backlog), even while
+  a menu is open; menu actions exposed as window properties (`quickSaveMenu`,
+  `quickLoadMenu`, `saveMenuItem`, `loadMenuItem`, `voiceRepeatMenu`,
+  `showHistoryMenu`) get direct keys Q/W/S/L/V/O, and disabled actions consume
+  the key. `-dump` and `AutoTest.capture` see the game texture only, so
+  screenshots contain no bar.
+- **Composite Y origin (GL/Vulkan).** The compositor passes top-left pixel
+  coordinates to `DrawWindowTexture`, but the GL and Vulkan window shaders
+  address pixels from the bottom. Both backends convert the coordinate;
+  otherwise the bar and overlays render at the bottom while hit-testing stays
+  at the top.
+- **Mouse input already applies the window offset.** `KRKR_Trig_Mouse*`
+  subtracts `pSprite->xPos/yPos` and divides by `scale`; the compositor sets
+  those for the letterbox and menu-bar inset. Subtracting the bar height again
+  in the SDL event path moves every click one bar height too high.
 - **Font initialisation crash.** `TVPApplication::StartApplication()` calls
   `TVPInitFontNames()` *before* `TVPInitializeBaseSystems()`, which registers
   the storage media. `GetResourceStream("DroidSansFallback.ttf")` then
