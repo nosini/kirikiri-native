@@ -32,9 +32,15 @@ find_engine() {
 }
 
 game=$self
-if [ "$#" -gt 0 ] && [ -d "$1" ]; then
-    game=$1
-    shift
+if [ "$#" -gt 0 ]; then
+    case $1 in
+        -*) ;;
+        *)
+            [ -d "$1" ] || { printf 'no such game directory: %s\n' "$1" >&2; exit 1; }
+            game=$1
+            shift
+            ;;
+    esac
 fi
 game=$(CDPATH='' cd -- "$game" && pwd)
 
@@ -43,6 +49,10 @@ engine=$(find_engine) || {
            "${XDG_DATA_HOME:-$HOME/.local/share}/kirikiri/" >&2
     exit 1
 }
+case $engine in
+    /*) ;;
+    */*) engine=$(CDPATH='' cd -- "$(dirname -- "$engine")" && pwd)/$(basename -- "$engine") ;;
+esac
 
 # The engine is given the directory holding startup.tjs. Games that were not
 # unpacked keep it packed in data.xp3, which the engine reads in place.
@@ -50,11 +60,12 @@ if [ -f "$game/startup.tjs" ]; then
     data=$game
 elif [ -f "$game/data/startup.tjs" ]; then
     data=$game/data
-elif [ -f "$game/data.xp3" ] || ls "$game"/*.xp3 >/dev/null 2>&1; then
+elif [ -n "$(find "$game" -maxdepth 1 -iname '*.xp3' -print -quit 2>/dev/null)" ]; then
     data=$game
 else
     printf 'No KiriKiri data in %s: no startup.tjs, data/ or *.xp3\n' "$game" >&2
     exit 1
 fi
 
+cd "$game" || exit 1
 exec "$engine" "$data" "$@"

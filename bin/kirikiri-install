@@ -6,11 +6,11 @@
 # Usage: kirikiri-install [--engine PATH] [--flatten] [--force] GAMEDIR
 set -eu
 
-self=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+self=$(dirname -- "$(readlink -f -- "$0")")
 root=$(CDPATH='' cd -- "$self/.." && pwd)
 
 usage() {
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -47,6 +47,11 @@ fi
 
 if [ -f "$game/krkrsdl3" ] && ! cmp -s "$engine" "$game/krkrsdl3" && [ "$force" -eq 0 ]; then
     printf '%s already holds a different krkrsdl3; use --force to replace it\n' "$game" >&2
+    exit 1
+fi
+
+if [ -f "$game/run.sh" ] && ! cmp -s "$root/deploy/run.sh" "$game/run.sh" && [ "$force" -eq 0 ]; then
+    printf '%s already holds a different run.sh; use --force to replace it\n' "$game" >&2
     exit 1
 fi
 

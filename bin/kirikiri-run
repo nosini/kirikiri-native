@@ -1,4 +1,5 @@
 #!/bin/sh
 # Convenience wrapper: run a KiriKiri game with the kit's engine.
 #   kirikiri-run [GAMEDIR] [engine arguments...]
-exec "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/../deploy/run.sh" "$@"
+self=$(dirname -- "$(readlink -f -- "$0")")
+exec "$self/../deploy/run.sh" "$@"

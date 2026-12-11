@@ -8,8 +8,8 @@ Usage:
 Handles per-segment zlib/stored data, File/hnfn/elif entries, adlr name
 mapping, and the adler32-derived XOR obfuscation used by some repacked
 releases (plaintext XOR (adler32(plaintext) & 0xFF), key stored in the
-entry's adlr chunk).  --decrypt auto uses that key only where the plain
-bytes do not look like the file the name says.
+entry's adlr chunk).  --decrypt auto decides once per archive, from entries
+whose content can be checked, whether to undo that XOR on every entry.
 """
 
 import argparse
@@ -150,6 +150,8 @@ MAGICS = {
     ".anm": (b"PSB",),
 }
 
+TEXT_EXTS = (".ks", ".tjs", ".txt", ".csv", ".json", ".asd")
+
 
 def text_score(data):
     """UTF-16LE (zero high bytes) or ASCII. Decoding as cp932 is no use: almost
@@ -170,9 +172,14 @@ def plausible(path, data):
     magic = MAGICS.get(ext)
     if magic:
         return any(data.startswith(m) for m in magic)
-    if ext in (".ks", ".tjs", ".txt", ".csv", ".json", ".asd"):
+    if ext in TEXT_EXTS:
         return text_score(data) > 0.8
     return True
+
+
+def can_check(path):
+    ext = os.path.splitext(path)[1].lower()
+    return ext in MAGICS or ext in TEXT_EXTS
 
 
 def clean(path):
@@ -183,7 +190,7 @@ def clean(path):
     return "/".join(parts)
 
 
-def extract(r, entry, outdir, decrypt):
+def read_entry(r, entry):
     chunks = []
     for s in entry["segments"]:
         r.f.seek(s["offset"])
@@ -191,15 +198,64 @@ def extract(r, entry, outdir, decrypt):
             chunks.append(zlib.decompress(r.read(s["comp"])))
         else:
             chunks.append(r.read(s["orig"]))
-    data = b"".join(chunks)
-    if decrypt in ("adler", "auto") and entry.get("adlr") is not None:
-        key = entry["adlr"] & 0xFF
+    return b"".join(chunks)
+
+
+def xor_bytes(data, key):
+    return bytes(b ^ key for b in data)
+
+
+def detect_xor(r, entries):
+    """Decide once per archive whether its entries are XORed."""
+    xor_votes = plain_votes = checked = 0
+    keyed = False
+    for entry in entries:
+        key = entry.get("adlr")
+        if key is None or not key & 0xFF:
+            continue
+        keyed = True
+        if not can_check(entry["path"]):
+            continue
+        if checked >= 32:
+            break
+        key &= 0xFF
+        raw = read_entry(r, entry)
+        alt = xor_bytes(raw, key)
+        ext = os.path.splitext(entry["path"])[1].lower()
+        if ext in MAGICS:
+            raw_ok = plausible(entry["path"], raw)
+            alt_ok = plausible(entry["path"], alt)
+            if alt_ok and not raw_ok:
+                xor_votes += 1
+            elif raw_ok and not alt_ok:
+                plain_votes += 1
+            else:
+                continue
+        else:
+            raw_score = text_score(raw)
+            alt_score = text_score(alt)
+            if alt_score > 0.8 and alt_score >= raw_score + 0.2:
+                xor_votes += 1
+            elif raw_score > 0.8 and raw_score >= alt_score + 0.2:
+                plain_votes += 1
+            else:
+                continue
+        checked += 1
+    if not keyed:
+        return False
+    if not checked:
+        return None
+    return xor_votes > plain_votes
+
+
+def extract(r, entry, outdir, decrypt, xor=False):
+    data = read_entry(r, entry)
+    key = entry.get("adlr")
+    if key is not None and key & 0xFF:
         if decrypt == "adler":
-            data = bytes(b ^ key for b in data)
-        elif key and not plausible(entry["path"], data):
-            alt = bytes(b ^ key for b in data)
-            if plausible(entry["path"], alt):
-                data = alt
+            data = xor_bytes(data, key & 0xFF)
+        elif decrypt == "auto" and xor:
+            data = xor_bytes(data, key & 0xFF)
     dest = os.path.join(outdir, entry["path"])
     os.makedirs(os.path.dirname(dest) or outdir, exist_ok=True)
     with open(dest, "wb") as f:
@@ -226,8 +282,17 @@ def main():
             for e in entries:
                 print("%12d  %s" % (e["size"], e["path"]))
         else:
+            xor = False
+            if args.decrypt == "auto":
+                verdict = detect_xor(r, entries)
+                if verdict is None:
+                    print("warning: %s: decryption could not be verified; "
+                          "entries left as written" % args.archive,
+                          file=sys.stderr)
+                else:
+                    xor = verdict
             for e in entries:
-                extract(r, e, args.out, args.decrypt)
+                extract(r, e, args.out, args.decrypt, xor)
             print("extracted to %s" % args.out)
 
 

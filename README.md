@@ -69,7 +69,11 @@ host's fonts are not, such as in a container.
 Menu actions that the game exposes as window properties (`quickSaveMenu`,
 `quickLoadMenu`, `saveMenuItem`, `loadMenuItem`, `voiceRepeatMenu`,
 `showHistoryMenu`) also have direct keys: Q quick save, W quick load, S save,
-L load, V replay voice, O backlog. `Alt`+letter opens the matching top-level
+L load, V replay voice, O backlog. When an action is disabled or the game
+does not have it, the key goes to the game as usual. Games that use these
+letters themselves can turn the direct keys off with
+`KRKR_MENU_DIRECT_KEYS=0`. Shortcuts that the game sets on its menu items
+(`MenuItem.shortcut`) work while the menu bar is shown. `Alt`+letter opens the matching top-level
 menu or selects its item inside an open menu; plain letters remain game keys,
 so R keeps showing the backlog even after the bar was used.
 
@@ -89,7 +93,8 @@ so R keeps showing the backlog even after the bar was used.
    the game folder; the game's relative auto paths break otherwise. See
    `docs/port-notes.md`.
 
-3. Run `deploy/prepare-tree.sh <game>/data`. It copies the game's `.cf` to
+3. Run `deploy/prepare-tree.sh GAMEDIR`, where GAMEDIR is the folder holding
+   `startup.tjs`, `data/` or `data.xp3`. It copies the game's `.cf` to
    `data/.cf` and installs `data/default.ttf`; both work around krkrsdl3 bugs
    (see `docs/port-notes.md`).
 

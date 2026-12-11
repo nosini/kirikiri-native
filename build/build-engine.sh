@@ -7,6 +7,9 @@
 # baseline commit that a shallow clone does not contain.
 set -euo pipefail
 
+# The patches in patches/ are made against this krkrsdl3_build revision.
+KRKRSDL3_BUILD_REV=23be2f0b20810824744dbf3ec8f2f1859b52e33f
+
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$here/build/out}
 VCPKG_ROOT=${VCPKG_ROOT:-$out/vcpkg}
@@ -21,6 +24,15 @@ fi
 
 if [ ! -d "$out/krkrsdl3_build/.git" ]; then
     git clone --recursive https://github.com/krkrsdl3/krkrsdl3_build "$out/krkrsdl3_build"
+fi
+
+if [ "$(git -C "$out/krkrsdl3_build" rev-parse HEAD)" != "$KRKRSDL3_BUILD_REV" ]; then
+    if [ -z "$(git -C "$out/krkrsdl3_build" status --porcelain)" ]; then
+        git -C "$out/krkrsdl3_build" checkout --detach "$KRKRSDL3_BUILD_REV"
+        git -C "$out/krkrsdl3_build" submodule update --init --recursive
+    else
+        echo "note: $out/krkrsdl3_build has local changes; not changing its revision" >&2
+    fi
 fi
 
 # SDL3 menu bar for Window.menu (Linux). The patches are against the revisions

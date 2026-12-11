@@ -11,8 +11,6 @@
 # overriding the base file it replaces. Packed games are left alone.
 set -eu
 
-self=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-
 usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 copy=0
@@ -49,7 +47,11 @@ try:
 except OSError:
     raise SystemExit(0)
 text = None
-for enc in ('utf-16', 'utf-16-le', 'shift_jis', 'utf-8'):
+if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+    encs = ('utf-16',)
+else:
+    encs = ('utf-8', 'cp932')
+for enc in encs:
     try:
         text = raw.decode(enc)
         break
@@ -63,33 +65,36 @@ PY
 )
 [ -n "$names" ] || names='bgm cv se evecg syscg effect movie moive rule scenario script system config plugin_ks clickable 25cdata others video'
 
-linked=0; copied=0; skipped=0
 for name in $names; do
     src=$game/$name
     [ -d "$src" ] || continue
     [ "$src" -ef "$data/$name" ] && continue
-    find "$src" -type f -print0 | while IFS= read -r -d '' file; do
-        rel=${file#"$src"/}
-        # Into data/ itself: the engine resolves names there whatever the
-        # working directory is. Folders the game names explicitly would be
-        # rare, and files already in data/ win.
-        dst=$data/$rel
-        if [ -e "$dst" ]; then
-            printf 'keep   %s\n' "${dst#"$game"/}"
-            continue
-        fi
-        if [ "$dry" = 1 ]; then
-            printf 'add    %s\n' "${dst#"$game"/}"
-            continue
-        fi
-        mkdir -p "$(dirname -- "$dst")"
-        if [ "$copy" = 0 ] && ln -- "$file" "$dst" 2>/dev/null; then
-            printf 'link   %s\n' "${dst#"$game"/}"
-        else
-            cp -- "$file" "$dst"
-            printf 'copy   %s\n' "${dst#"$game"/}"
-        fi
-    done
+    find "$src" -type f -exec sh -c '
+        src=$1; data=$2; game=$3; dry=$4; copy=$5
+        shift 5
+        for file do
+            rel=${file#"$src"/}
+            # Into data/ itself: the engine resolves names there whatever the
+            # working directory is. Folders the game names explicitly would be
+            # rare, and files already in data/ win.
+            dst=$data/$rel
+            if [ -e "$dst" ]; then
+                printf "keep   %s\n" "${dst#"$game"/}"
+                continue
+            fi
+            if [ "$dry" = 1 ]; then
+                printf "add    %s\n" "${dst#"$game"/}"
+                continue
+            fi
+            mkdir -p "$(dirname -- "$dst")"
+            if [ "$copy" = 0 ] && ln -- "$file" "$dst" 2>/dev/null; then
+                printf "link   %s\n" "${dst#"$game"/}"
+            else
+                cp -- "$file" "$dst"
+                printf "copy   %s\n" "${dst#"$game"/}"
+            fi
+        done
+    ' sh "$src" "$data" "$game" "$dry" "$copy" {} +
 done
 
 if [ "$dry" = 1 ]; then

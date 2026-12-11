@@ -26,7 +26,8 @@ else
 fi
 
 if [ ! -f "$data/.cf" ]; then
-    cf=$(find "$src" "$data" -maxdepth 1 -type f -iname '*.cf' 2>/dev/null | head -n 1)
+    cf=$(find "$src" "$data" "$(dirname -- "$data")" -maxdepth 1 \
+              -type f -iname '*.cf' 2>/dev/null | head -n 1)
     if [ -n "$cf" ]; then
         cp "$cf" "$data/.cf"
         printf 'created %s from %s\n' "$data/.cf" "$cf"
@@ -37,7 +38,20 @@ fi
 
 if [ ! -f "$data/default.ttf" ]; then
     font=$(fc-match -f '%{file}' sans 2>/dev/null || true)
-    [ -n "${font:-}" ] || font=/usr/share/fonts/truetype/LiberationSans-Regular.ttf
+    if [ ! -f "${font:-}" ]; then
+        font=
+        for candidate in \
+            /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf \
+            /usr/share/fonts/truetype/LiberationSans-Regular.ttf \
+            /usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf \
+            /usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf; do
+            if [ -f "$candidate" ]; then
+                font=$candidate
+                break
+            fi
+        done
+    fi
+    [ -n "${font:-}" ] || font=$(find /usr/share/fonts -name 'LiberationSans-Regular.ttf' -print -quit 2>/dev/null || true)
     if [ -f "$font" ]; then
         cp "$font" "$data/default.ttf"
         printf 'installed %s from %s\n' "$data/default.ttf" "$font"
