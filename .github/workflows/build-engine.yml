@@ -33,12 +33,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build git curl zip unzip tar \
-            pkg-config autoconf automake libtool autoconf-archive \
+            pkg-config autoconf automake libtool libltdl-dev autoconf-archive \
             nasm yasm bison flex \
-            libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev \
-            libxinerama-dev libxkbcommon-dev libwayland-dev wayland-protocols \
-            libdecor-0-dev libegl1-mesa-dev libgles2-mesa-dev libdrm-dev \
-            libgbm-dev libvulkan-dev libpulse-dev libasound2-dev libudev-dev
+            libx11-dev libxext-dev libxfixes-dev libxft-dev libxrandr-dev \
+            libxi-dev libxcursor-dev libxinerama-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libdrm-dev libgbm-dev \
+            libvulkan-dev libibus-1.0-dev libpipewire-0.3-dev \
+            libpulse-dev libasound2-dev libudev-dev
 
       # Cache entries cannot be overwritten, and a tag can restore only its
       # own entries or main's: each run saves under a key of its own, and the
