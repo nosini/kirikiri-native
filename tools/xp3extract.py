@@ -116,8 +116,11 @@ def parse_file_entry(buf, fn_map):
                     "name": utf16_name(body.read(n * 2))}
         elif head == b"segm":
             segm = []
-            while len(body.read(24)) == 24:
-                body.seek(-24, 1)
+            while True:
+                raw = body.read(28)
+                if len(raw) < 28:
+                    break
+                body.seek(-28, 1)
                 segm.append({
                     "flags": struct.unpack("<I", body.read(4))[0],
                     "offset": struct.unpack("<Q", body.read(8))[0],
@@ -148,23 +151,27 @@ MAGICS = {
 }
 
 
+def text_score(data):
+    """UTF-16LE (zero high bytes) or ASCII. Decoding as cp932 is no use: almost
+    every byte is printable there, so XORed UTF-16 would pass as text."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return 1.0
+    sample = data[:4096]
+    if not sample:
+        return 1.0
+    high = sample[1::2]
+    zero_high = sum(1 for byte in high if byte == 0) / max(1, len(high))
+    ascii_bytes = sum(1 for byte in sample if byte in (9, 10, 13) or 32 <= byte < 127)
+    return max(zero_high, ascii_bytes / len(sample))
+
+
 def plausible(path, data):
     ext = os.path.splitext(path)[1].lower()
     magic = MAGICS.get(ext)
     if magic:
         return any(data.startswith(m) for m in magic)
     if ext in (".ks", ".tjs", ".txt", ".csv", ".json", ".asd"):
-        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-            return True
-        sample = data[:4096]
-        if not sample:
-            return True
-        try:
-            text = sample.decode("utf-8")
-        except UnicodeDecodeError:
-            text = sample.decode("cp932", "replace")
-        good = sum(1 for c in text if c.isprintable() or c in "\r\n\t")
-        return good / len(text) > 0.9
+        return text_score(data) > 0.8
     return True
 
 
