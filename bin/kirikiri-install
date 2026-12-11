@@ -1,0 +1,55 @@
+#!/bin/sh
+# Put the native KiriKiri runtime into a game folder, for launchers that run a
+# .sh from inside the game folder. The copied run.sh is
+# generic: it detects the data directory and the engine at run time.
+#
+# Usage: kirikiri-install [--engine PATH] [--force] GAMEDIR
+set -eu
+
+self=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH='' cd -- "$self/.." && pwd)
+
+usage() {
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    exit "${1:-0}"
+}
+
+engine=${KRKRSDL3:-}
+force=0
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --engine) engine=${2:?--engine needs a path}; shift 2 ;;
+        --engine=*) engine=${1#*=}; shift ;;
+        --force) force=1; shift ;;
+        -h|--help) usage 0 ;;
+        --) shift; break ;;
+        -*) printf 'unknown option: %s\n' "$1" >&2; usage 1 ;;
+        *) break ;;
+    esac
+done
+
+[ "$#" -gt 0 ] || usage 1
+game=$(CDPATH='' cd -- "$1" && pwd)
+
+if [ -z "$engine" ]; then
+    for candidate in "$root/dist/krkrsdl3" \
+                     "${XDG_DATA_HOME:-$HOME/.local/share}/kirikiri/krkrsdl3"; do
+        if [ -x "$candidate" ]; then
+            engine=$candidate
+            break
+        fi
+    done
+fi
+[ -n "$engine" ] && [ -x "$engine" ] \
+    || { printf 'krkrsdl3 not found: pass --engine PATH or set KRKRSDL3\n' >&2; exit 1; }
+
+if [ -f "$game/krkrsdl3" ] && ! cmp -s "$engine" "$game/krkrsdl3" && [ "$force" -eq 0 ]; then
+    printf '%s already holds a different krkrsdl3; use --force to replace it\n' "$game" >&2
+    exit 1
+fi
+
+install -m755 "$engine" "$game/krkrsdl3"
+install -m755 "$root/deploy/run.sh" "$game/run.sh"
+"$root/deploy/prepare-tree.sh" "$game"
+
+printf 'Installed native KiriKiri runtime in %s\n' "$game"

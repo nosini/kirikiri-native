@@ -11,10 +11,12 @@ itself stays wherever it lives on the host.
 
 ```
 dist/krkrsdl3            built engine (x86_64, ~92 MB with debug info)
+bin/kirikiri-run         run a game: wrapper for deploy/run.sh
+bin/kirikiri-install     copy the engine and launcher into a game folder
 build/build-engine.sh    reproducible build (deps, vcpkg, cmake)
 build/deps-zypper.txt    system packages the build needs
-deploy/run.sh            launcher script for a prepared game folder
-deploy/prepare-tree.sh   fixes a flat game tree for krkrsdl3
+deploy/run.sh            generic launcher: finds the engine and the data dir
+deploy/prepare-tree.sh   adds the .cf and default.ttf a loose tree needs
 tools/xp3extract.py      XP3 unpacker (v1/v2, zlib, adler-XOR releases)
 patches/window-menu.patch SDL3 menu bar for Window.menu (engine source)
 patches/krkrsdl3-build-menu.patch adds it to the Linux build
@@ -23,28 +25,33 @@ docs/port-notes.md       engine findings, bugs, and why the tree is flat
 
 ## Running it
 
-The engine takes a **directory** containing `startup.tjs`, and the path must be
-absolute:
+The launcher finds both the engine and the game data, so it is the same script
+for every KiriKiri title:
 
 ```
-dist/krkrsdl3 /path/to/game/data
+bin/kirikiri-run /path/to/game        # or: deploy/run.sh /path/to/game
 ```
 
-A prepared game folder looks like this:
+With no argument it uses the folder it sits in, so a game launcher that
+starts a `.sh` from inside the game folder can run it as it is.
+
+Data lookup inside the game directory: `startup.tjs`, then `data/startup.tjs`,
+then a packed `data.xp3` or any other `*.xp3`. The engine always receives an
+absolute path; a relative one is treated as an unknown storage scheme and
+rejected before startup.
+
+Engine lookup: `$KRKRSDL3`, beside the script, `../dist/krkrsdl3`, `../`,
+`$XDG_DATA_HOME/kirikiri/krkrsdl3`, then `PATH`.
+
+To put the runtime into a game folder:
+
 ```
-<game>/
-  krkrsdl3          copy of dist/krkrsdl3
-  run.sh            copy of deploy/run.sh
-  data/             startup.tjs, system/, scenario/, media, .cf, default.ttf
+bin/kirikiri-install /path/to/game
 ```
 
-`run.sh` is:
-
-```sh
-#!/bin/sh
-cd "$(dirname "$0")" || exit 1
-exec ./krkrsdl3 "$PWD/data" "$@"
-```
+It copies `krkrsdl3` and `run.sh` into the folder and runs
+`deploy/prepare-tree.sh`, which adds `.cf` and `default.ttf` when the game has a
+loose `startup.tjs`. Packed games need neither.
 
 A game launcher that runs a `.sh` from inside the game folder starts such a
 folder as a native Linux game, with no Proton.

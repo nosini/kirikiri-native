@@ -1,35 +1,47 @@
 #!/bin/sh
-# Fix up a flat KiriKiri tree for krkrsdl3:
-#   <dir>/.cf          the <exe>.cf existence check, resolved to the game dir
-#   <dir>/default.ttf  the font path that avoids the resource-loader crash
-# Usage: prepare-tree.sh /path/to/game/data
+# Add the two files a KiriKiri 2 / KAG3 game needs to start under krkrsdl3:
+#
+#   <data>/.cf          satisfies the "<exe>.cf" existence check, which the
+#                       engine resolves against the game directory
+#   <data>/default.ttf  font found before the storage media is registered,
+#                       avoiding a startup exception
+#
+# Usage: prepare-tree.sh GAMEDIR
+#
+# GAMEDIR is the folder holding startup.tjs, data/ or data.xp3. Packed games
+# need no preparation; the script then does nothing.
 set -eu
 
-dir=${1:?usage: prepare-tree.sh GAME_DATA_DIR}
-[ -d "$dir" ] || { echo "not a directory: $dir" >&2; exit 1; }
+src=${1:?usage: prepare-tree.sh GAMEDIR}
+[ -d "$src" ] || { printf 'not a directory: %s\n' "$src" >&2; exit 1; }
+src=$(CDPATH='' cd -- "$src" && pwd)
 
-# The game checks Storages.isExistentStorage(chopStorageExt(System.exeName)+".cf").
-# krkrsdl3 sets System.exeName to the game directory, so the name becomes
-# "<dir>/.cf" -- an empty stem, not "<game>.cf".
-if [ ! -f "$dir/.cf" ]; then
-    cf=$(find "$dir" "$(dirname "$dir")" -maxdepth 1 -type f -name '*.cf' 2>/dev/null | head -n 1)
+if [ -f "$src/startup.tjs" ]; then
+    data=$src
+elif [ -f "$src/data/startup.tjs" ]; then
+    data=$src/data
+else
+    printf '%s: no startup.tjs, nothing to prepare\n' "$src"
+    exit 0
+fi
+
+if [ ! -f "$data/.cf" ]; then
+    cf=$(find "$src" "$data" -maxdepth 1 -type f -iname '*.cf' 2>/dev/null | head -n 1)
     if [ -n "$cf" ]; then
-        cp "$cf" "$dir/.cf"
-        echo "created $dir/.cf from $cf"
+        cp "$cf" "$data/.cf"
+        printf 'created %s from %s\n' "$data/.cf" "$cf"
     else
-        echo "warning: no .cf found; the game will exit at its config check" >&2
+        printf 'warning: no .cf found under %s; games that check for it will exit\n' "$src" >&2
     fi
 fi
 
-# TVPInitFontNames() runs before the storage media is registered and throws
-# unless a font is found through the project-dir branch. Any TTF works.
-if [ ! -f "$dir/default.ttf" ]; then
+if [ ! -f "$data/default.ttf" ]; then
     font=$(fc-match -f '%{file}' sans 2>/dev/null || true)
     [ -n "${font:-}" ] || font=/usr/share/fonts/truetype/LiberationSans-Regular.ttf
     if [ -f "$font" ]; then
-        cp "$font" "$dir/default.ttf"
-        echo "installed $dir/default.ttf from $font"
+        cp "$font" "$data/default.ttf"
+        printf 'installed %s from %s\n' "$data/default.ttf" "$font"
     else
-        echo "warning: no TTF found for default.ttf" >&2
+        printf 'warning: no TTF available for %s\n' "$data/default.ttf" >&2
     fi
 fi
