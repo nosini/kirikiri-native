@@ -420,7 +420,7 @@ index 712d758..d01408b 100644
  
 diff --git a/environ/sdl3/sdl3_menu.cpp b/environ/sdl3/sdl3_menu.cpp
 new file mode 100644
-index 0000000..10ec429
+index 0000000..2f413b7
 --- /dev/null
 +++ b/environ/sdl3/sdl3_menu.cpp
 @@ -0,0 +1,1561 @@
@@ -1738,7 +1738,7 @@ index 0000000..10ec429
 +    if (!EffectiveEnabled(item))
 +        return true; // the action exists but is disabled; don't send the key on
 +    CloseAll();
-+    item->OnClick();
++    TVPPostInputEvent(new tTVPOnMenuItemClickInputEvent(item));
 +    return true;
 +}
 +
