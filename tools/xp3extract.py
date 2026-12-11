@@ -3,12 +3,13 @@
 
 Usage:
   xp3extract.py list    data.xp3
-  xp3extract.py extract data.xp3 [-o OUTDIR] [--decrypt adler]
+  xp3extract.py extract data.xp3 [-o OUTDIR] [--decrypt none|adler|auto]
 
 Handles per-segment zlib/stored data, File/hnfn/elif entries, adlr name
 mapping, and the adler32-derived XOR obfuscation used by some repacked
 releases (plaintext XOR (adler32(plaintext) & 0xFF), key stored in the
-entry's adlr chunk).
+entry's adlr chunk).  --decrypt auto uses that key only where the plain
+bytes do not look like the file the name says.
 """
 
 import argparse
@@ -133,6 +134,40 @@ def parse_file_entry(buf, fn_map):
             "adlr": adlr}
 
 
+# Enough magic to tell plain from XORed content for the usual KiriKiri files.
+MAGICS = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".ogg": (b"OggS",),
+    ".opus": (b"OggS",),
+    ".wav": (b"RIFF",),
+    ".tlg": (b"TLG5.0\x00", b"TLG6.0\x00", b"TLG0.0\x00"),
+    ".psb": (b"PSB",),
+    ".anm": (b"PSB",),
+}
+
+
+def plausible(path, data):
+    ext = os.path.splitext(path)[1].lower()
+    magic = MAGICS.get(ext)
+    if magic:
+        return any(data.startswith(m) for m in magic)
+    if ext in (".ks", ".tjs", ".txt", ".csv", ".json", ".asd"):
+        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return True
+        sample = data[:4096]
+        if not sample:
+            return True
+        try:
+            text = sample.decode("utf-8")
+        except UnicodeDecodeError:
+            text = sample.decode("cp932", "replace")
+        good = sum(1 for c in text if c.isprintable() or c in "\r\n\t")
+        return good / len(text) > 0.9
+    return True
+
+
 def clean(path):
     path = path.replace("\\", "/").lstrip("/")
     parts = [p for p in path.split("/") if p not in ("", ".", "..")]
@@ -150,9 +185,14 @@ def extract(r, entry, outdir, decrypt):
         else:
             chunks.append(r.read(s["orig"]))
     data = b"".join(chunks)
-    if decrypt == "adler" and entry.get("adlr") is not None:
+    if decrypt in ("adler", "auto") and entry.get("adlr") is not None:
         key = entry["adlr"] & 0xFF
-        data = bytes(b ^ key for b in data)
+        if decrypt == "adler":
+            data = bytes(b ^ key for b in data)
+        elif key and not plausible(entry["path"], data):
+            alt = bytes(b ^ key for b in data)
+            if plausible(entry["path"], alt):
+                data = alt
     dest = os.path.join(outdir, entry["path"])
     os.makedirs(os.path.dirname(dest) or outdir, exist_ok=True)
     with open(dest, "wb") as f:
@@ -165,8 +205,9 @@ def main():
     ap.add_argument("command", choices=("list", "extract"))
     ap.add_argument("archive")
     ap.add_argument("-o", "--out", default="xp3-out")
-    ap.add_argument("--decrypt", choices=("none", "adler"), default="none",
-                    help="adler: undo XOR with adler32(plaintext)&0xFF")
+    ap.add_argument("--decrypt", choices=("none", "adler", "auto"), default="none",
+                    help="adler: undo XOR with adler32(plaintext)&0xFF; "
+                         "auto: only where the plain bytes look wrong")
     args = ap.parse_args()
 
     with open(args.archive, "rb") as f:

@@ -1,0 +1,59 @@
+#!/bin/sh
+# Unpack the XP3 archives of a KiriKiri game into a loose tree.
+#
+#   kirikiri-unpack [--decrypt none|adler|auto] [--out DIR] GAMEDIR
+#
+# Every *.xp3 at the top of GAMEDIR is unpacked into DIR (default GAMEDIR/data).
+# patch*.xp3 are applied last, so a patch overrides the base archive it patches.
+# The archives are left untouched.
+#
+# --decrypt auto (the default) leaves normal files as they are and only undoes
+# the adler32-derived XOR that some repacks use, where the plain bytes do not
+# look like the file their name says.
+set -eu
+
+self=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH='' cd -- "$self/.." && pwd)
+extract=$root/tools/xp3extract.py
+
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+decrypt=auto
+out=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --decrypt) decrypt=${2:?--decrypt needs a mode}; shift 2 ;;
+        --decrypt=*) decrypt=${1#*=}; shift ;;
+        --out) out=${2:?--out needs a directory}; shift 2 ;;
+        --out=*) out=${1#*=}; shift ;;
+        -h|--help) usage 0 ;;
+        --) shift; break ;;
+        -*) printf 'unknown option: %s\n' "$1" >&2; usage 1 ;;
+        *) break ;;
+    esac
+done
+[ "$#" -gt 0 ] || usage 1
+game=$(CDPATH='' cd -- "$1" && pwd)
+
+case $decrypt in
+    none|adler|auto) ;;
+    *) printf 'unknown decrypt mode: %s\n' "$decrypt" >&2; exit 1 ;;
+esac
+
+[ -f "$extract" ] || { printf 'missing %s\n' "$extract" >&2; exit 1; }
+out=${out:-$game/data}
+mkdir -p "$out"
+
+# Base archives first, patch archives last: extraction overwrites.
+list=$(find "$game" -maxdepth 1 -type f -iname '*.xp3' -printf '%f\n' 2>/dev/null \
+       | awk '{ p = tolower($0); print (p ~ /^patch/ ? 1 : 0) "\t" $0 }' \
+       | sort -k1,1n -k2,2 | cut -f2)
+[ -n "$list" ] || { printf 'no .xp3 archives at the top of %s\n' "$game" >&2; exit 1; }
+
+printf '%s\n' "$list" | while IFS= read -r archive; do
+    [ -n "$archive" ] || continue
+    printf '%s\n' "$archive"
+    python3 "$extract" extract "$game/$archive" -o "$out" --decrypt "$decrypt" >/dev/null
+done
+
+printf 'Unpacked into %s\n' "$out"

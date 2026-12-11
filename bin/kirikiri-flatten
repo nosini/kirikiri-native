@@ -1,0 +1,99 @@
+#!/bin/sh
+# Move a loose KiriKiri tree's media folders under data/, where the engine finds
+# them regardless of the launcher's working directory.
+#
+#   kirikiri-flatten [--copy] [--dry-run] GAMEDIR
+#
+# Only a tree with data/startup.tjs is changed: bgm/, cv/, se/, evecg/,
+# syscg/ and the other folders system/Initialize.tjs registers move (or link)
+# into data/, into data/ itself, which the engine resolves whatever the launcher's
+# working directory is. Files already under data/ win, so a patch keeps
+# overriding the base file it replaces. Packed games are left alone.
+set -eu
+
+self=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+copy=0
+dry=0
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --copy) copy=1; shift ;;
+        --dry-run) dry=1; shift ;;
+        -h|--help) usage 0 ;;
+        --) shift; break ;;
+        -*) printf 'unknown option: %s\n' "$1" >&2; usage 1 ;;
+        *) break ;;
+    esac
+done
+[ "$#" -gt 0 ] || usage 1
+game=$(CDPATH='' cd -- "$1" && pwd)
+
+[ -f "$game/data/startup.tjs" ] || {
+    if [ -f "$game/startup.tjs" ]; then
+        printf '%s is already loose; it needs a data/ folder for the launcher,\n' "$game" >&2
+        printf 'not a flatten (move startup.tjs and the rest into data/).\n' >&2
+    else
+        printf '%s: no loose startup.tjs; unpack the archives first (kirikiri-unpack)\n' "$game" >&2
+    fi
+    exit 1; }
+
+data=$game/data
+
+# Folder names for the data/ auto paths, as the game itself registers them.
+names=$(python3 - "$data/system/Initialize.tjs" <<'PY' 2>/dev/null || true
+import re, sys
+try:
+    raw = open(sys.argv[1], 'rb').read()
+except OSError:
+    raise SystemExit(0)
+text = None
+for enc in ('utf-16', 'utf-16-le', 'shift_jis', 'utf-8'):
+    try:
+        text = raw.decode(enc)
+        break
+    except UnicodeDecodeError:
+        pass
+if text:
+    match = re.search(r'subfolders\s*=\s*\[(.*?)\]', text, re.S)
+    if match:
+        print('\n'.join(re.findall(r'"([^"\\]+)"', match.group(1))))
+PY
+)
+[ -n "$names" ] || names='bgm cv se evecg syscg effect movie moive rule scenario script system config plugin_ks clickable 25cdata others video'
+
+linked=0; copied=0; skipped=0
+for name in $names; do
+    src=$game/$name
+    [ -d "$src" ] || continue
+    [ "$src" -ef "$data/$name" ] && continue
+    find "$src" -type f -print0 | while IFS= read -r -d '' file; do
+        rel=${file#"$src"/}
+        # Into data/ itself: the engine resolves names there whatever the
+        # working directory is. Folders the game names explicitly would be
+        # rare, and files already in data/ win.
+        dst=$data/$rel
+        if [ -e "$dst" ]; then
+            printf 'keep   %s\n' "${dst#"$game"/}"
+            continue
+        fi
+        if [ "$dry" = 1 ]; then
+            printf 'add    %s\n' "${dst#"$game"/}"
+            continue
+        fi
+        mkdir -p "$(dirname -- "$dst")"
+        if [ "$copy" = 0 ] && ln -- "$file" "$dst" 2>/dev/null; then
+            printf 'link   %s\n' "${dst#"$game"/}"
+        else
+            cp -- "$file" "$dst"
+            printf 'copy   %s\n' "${dst#"$game"/}"
+        fi
+    done
+done
+
+if [ "$dry" = 1 ]; then
+    printf 'dry run: nothing written\n'
+else
+    printf 'Flattened %s into %s\n' "$game" "$data"
+fi

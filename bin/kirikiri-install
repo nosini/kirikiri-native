@@ -3,7 +3,7 @@
 # .sh from inside the game folder. The copied run.sh is
 # generic: it detects the data directory and the engine at run time.
 #
-# Usage: kirikiri-install [--engine PATH] [--force] GAMEDIR
+# Usage: kirikiri-install [--engine PATH] [--flatten] [--force] GAMEDIR
 set -eu
 
 self=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -16,11 +16,13 @@ usage() {
 
 engine=${KRKRSDL3:-}
 force=0
+flatten=0
 while [ "$#" -gt 0 ]; do
     case $1 in
         --engine) engine=${2:?--engine needs a path}; shift 2 ;;
         --engine=*) engine=${1#*=}; shift ;;
         --force) force=1; shift ;;
+        --flatten) flatten=1; shift ;;
         -h|--help) usage 0 ;;
         --) shift; break ;;
         -*) printf 'unknown option: %s\n' "$1" >&2; usage 1 ;;
@@ -50,6 +52,13 @@ fi
 
 install -m755 "$engine" "$game/krkrsdl3"
 install -m755 "$root/deploy/run.sh" "$game/run.sh"
+if [ "$flatten" = 1 ]; then
+    if [ -f "$game/data/startup.tjs" ]; then
+        "$root/bin/kirikiri-flatten" "$game"
+    else
+        printf 'nothing to flatten: %s has no loose data/startup.tjs\n' "$game"
+    fi
+fi
 "$root/deploy/prepare-tree.sh" "$game"
 
 printf 'Installed native KiriKiri runtime in %s\n' "$game"
