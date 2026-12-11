@@ -1,0 +1,78 @@
+name: build-engine
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "build/**"
+      - ".github/workflows/build-engine.yml"
+
+permissions:
+  contents: write          # only the release step, on tags
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # vcpkg looks here for source archives; kept outside build/out so the
+      # cache restore cannot get in the way of the clone in build-engine.sh.
+      VCPKG_DOWNLOADS: ${{ github.workspace }}/.vcpkg-downloads
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git curl zip unzip tar \
+            pkg-config autoconf automake libtool autoconf-archive \
+            nasm yasm bison flex \
+            libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libxinerama-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libdecor-0-dev libegl1-mesa-dev libgles2-mesa-dev libdrm-dev \
+            libgbm-dev libvulkan-dev libpulse-dev libasound2-dev libudev-dev
+
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/vcpkg/archives
+            .vcpkg-downloads
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('build/build-engine.sh') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-v1-
+
+      - name: Build krkrsdl3
+        run: ./build/build-engine.sh
+
+      - name: Strip debug info
+        run: |
+          cp dist/krkrsdl3 dist/krkrsdl3.debug
+          strip --strip-debug dist/krkrsdl3
+          ls -lh dist/
+
+      - name: Upload runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: krkrsdl3-linux-x86_64
+          path: dist/krkrsdl3
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: krkrsdl3-linux-x86_64-debug
+          path: dist/krkrsdl3.debug
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/krkrsdl3
