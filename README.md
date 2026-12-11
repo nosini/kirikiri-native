@@ -134,17 +134,30 @@ Two traps hit during the first build:
 ## Releases
 
 Pushing a `v*` tag builds the engine on GitHub Actions
-(`.github/workflows/build-engine.yml`) and publishes it as a release with
-three files:
+(`.github/workflows/build-engine.yml`) and publishes it as a release with:
 
 - `krkrsdl3-linux-x86_64`: the engine, without debug info
 - `krkrsdl3-linux-x86_64.debug`: its debug info, which `gdb` finds through
   the engine's debug link when both are in the same folder
 - `SHA256SUMS`
+- `SHA256SUMS.mldsa87.sig`: ML-DSA-87 signature over `SHA256SUMS`
+- `SHA256SUMS.ed448.sig`: Ed448 signature over `SHA256SUMS`
 
-A tag with a hyphen (`v2-rc1`) becomes a prerelease. Each release carries a
-build provenance attestation, so a downloaded engine can be traced to the run
-that built it:
+A tag with a hyphen (`v2-rc1`) becomes a prerelease.
+
+Downloaded files can be verified offline with OpenSSL 3.5+ against the public
+keys in `keys/` without a GitHub account:
+
+```
+openssl pkeyutl -verify -pubin -inkey keys/release-mldsa87.pub -rawin \
+    -in SHA256SUMS -sigfile SHA256SUMS.mldsa87.sig
+openssl pkeyutl -verify -pubin -inkey keys/release-ed448.pub -rawin \
+    -in SHA256SUMS -sigfile SHA256SUMS.ed448.sig
+sha256sum --check SHA256SUMS
+```
+
+Each release also carries a build provenance attestation, so a downloaded
+engine can be traced to the run that built it:
 
 ```
 gh attestation verify krkrsdl3-linux-x86_64 --repo nosini/kirikiri-native

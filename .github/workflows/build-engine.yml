@@ -102,7 +102,7 @@ jobs:
   release:
     needs: linux
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       id-token: write
@@ -118,6 +118,40 @@ jobs:
 
       - name: Check the files
         run: cd release && sha256sum --check SHA256SUMS
+
+      - name: Sign SHA256SUMS
+        env:
+          RELEASE_SIGNING_KEY_MLDSA87: ${{ secrets.RELEASE_SIGNING_KEY_MLDSA87 }}
+          RELEASE_SIGNING_KEY_ED448: ${{ secrets.RELEASE_SIGNING_KEY_ED448 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_SIGNING_KEY_MLDSA87" ] || [ -z "$RELEASE_SIGNING_KEY_ED448" ]; then
+            echo "error: RELEASE_SIGNING_KEY_MLDSA87 and RELEASE_SIGNING_KEY_ED448 secrets must be set" >&2
+            exit 1
+          fi
+          for pub in keys/release-mldsa87.pub keys/release-ed448.pub; do
+            if [ ! -f "$pub" ]; then
+              echo "error: missing public key $pub" >&2
+              exit 1
+            fi
+          done
+
+          umask 077
+          keydir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/release-keys.XXXXXX")
+          trap 'rm -rf "$keydir"' EXIT
+
+          printf '%s\n' "$RELEASE_SIGNING_KEY_MLDSA87" > "$keydir/mldsa87.key"
+          printf '%s\n' "$RELEASE_SIGNING_KEY_ED448" > "$keydir/ed448.key"
+
+          openssl pkeyutl -sign -inkey "$keydir/mldsa87.key" -rawin \
+            -in release/SHA256SUMS -out release/SHA256SUMS.mldsa87.sig
+          openssl pkeyutl -sign -inkey "$keydir/ed448.key" -rawin \
+            -in release/SHA256SUMS -out release/SHA256SUMS.ed448.sig
+
+          openssl pkeyutl -verify -pubin -inkey keys/release-mldsa87.pub -rawin \
+            -in release/SHA256SUMS -sigfile release/SHA256SUMS.mldsa87.sig
+          openssl pkeyutl -verify -pubin -inkey keys/release-ed448.pub -rawin \
+            -in release/SHA256SUMS -sigfile release/SHA256SUMS.ed448.sig
 
       # Lets anyone check that a downloaded engine came from this workflow:
       #   gh attestation verify krkrsdl3-linux-x86_64 --repo nosini/kirikiri-native
@@ -141,6 +175,8 @@ jobs:
           - krkrsdl3-linux-x86_64: the engine
           - krkrsdl3-linux-x86_64.debug: its debug info
           - SHA256SUMS
+          - SHA256SUMS.mldsa87.sig: ML-DSA-87 signature over SHA256SUMS
+          - SHA256SUMS.ed448.sig: Ed448 signature over SHA256SUMS
 
           Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           prerelease=()
