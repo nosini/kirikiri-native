@@ -1,5 +1,8 @@
 name: build-engine
 
+# A v* tag builds krkrsdl3 and publishes it as a GitHub Release. Pull
+# requests that touch the build only build it; a manual run on main builds
+# it and refreshes the vcpkg cache that tag builds restore.
 on:
   workflow_dispatch:
   push:
@@ -17,7 +20,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       # vcpkg looks here for source archives; kept outside build/out so the
       # cache restore cannot get in the way of the clone in build-engine.sh.
@@ -37,38 +40,49 @@ jobs:
             libdecor-0-dev libegl1-mesa-dev libgles2-mesa-dev libdrm-dev \
             libgbm-dev libvulkan-dev libpulse-dev libasound2-dev libudev-dev
 
+      # Cache entries cannot be overwritten, and a tag can restore only its
+      # own entries or main's: each run saves under a key of its own, and the
+      # prefix restores the newest one. A manual run on main keeps tag builds warm.
       - name: Cache vcpkg packages
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/vcpkg/archives
             .vcpkg-downloads
-          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('build/build-engine.sh') }}
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('build/build-engine.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('build/build-engine.sh') }}-
             vcpkg-${{ runner.os }}-${{ runner.arch }}-v1-
 
       - name: Build krkrsdl3
         run: ./build/build-engine.sh
 
-      - name: Strip debug info
+      - name: Check the engine
         run: |
-          cp dist/krkrsdl3 dist/krkrsdl3.debug
-          strip --strip-debug dist/krkrsdl3
-          ls -lh dist/
+          file dist/krkrsdl3 | tee /dev/stderr | grep -q 'ELF 64-bit LSB .*x86-64'
+          # Every library it links must be one a desktop already has: vcpkg
+          # links its own dependencies statically.
+          if ldd dist/krkrsdl3 | grep 'not found'; then
+            exit 1
+          fi
+          ldd dist/krkrsdl3
 
-      - name: Upload runtime
+      - name: Split off debug info
+        run: |
+          mkdir -p release
+          objcopy --only-keep-debug dist/krkrsdl3 release/krkrsdl3-linux-x86_64.debug
+          objcopy --strip-debug --add-gnu-debuglink=release/krkrsdl3-linux-x86_64.debug \
+            dist/krkrsdl3 release/krkrsdl3-linux-x86_64
+          chmod 755 release/krkrsdl3-linux-x86_64
+          (cd release && sha256sum krkrsdl3-linux-x86_64 krkrsdl3-linux-x86_64.debug > SHA256SUMS)
+          ls -lh release/
+          cat release/SHA256SUMS
+
+      - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: krkrsdl3-linux-x86_64
-          path: dist/krkrsdl3
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload symbols
-        uses: actions/upload-artifact@v4
-        with:
-          name: krkrsdl3-linux-x86_64-debug
-          path: dist/krkrsdl3.debug
+          path: release/
           if-no-files-found: error
           retention-days: 30
 
@@ -78,14 +92,53 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Download runtime
+      - uses: actions/checkout@v4
+
+      - name: Download
         uses: actions/download-artifact@v4
         with:
           name: krkrsdl3-linux-x86_64
-          path: dist
+          path: release
 
-      - name: Attach to release
-        uses: softprops/action-gh-release@v2
+      - name: Check the files
+        run: cd release && sha256sum --check SHA256SUMS
+
+      # Lets anyone check that a downloaded engine came from this workflow:
+      #   gh attestation verify krkrsdl3-linux-x86_64 --repo nosini/kirikiri-native
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
         with:
-          files: dist/krkrsdl3
+          subject-path: |
+            release/krkrsdl3-linux-x86_64
+            release/krkrsdl3-linux-x86_64.debug
+
+      # A rerun replaces the files of a release it already made, and finishes
+      # one an interrupted run left as a draft.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          rev=$(sed -n 's/^KRKRSDL3_BUILD_REV=//p' build/build-engine.sh)
+          notes="krkrsdl3 for Linux x86_64, built from krkrsdl3_build ${rev} with the patches in patches/ at ${TAG}.
+
+          - krkrsdl3-linux-x86_64: the engine
+          - krkrsdl3-linux-x86_64.debug: its debug info
+          - SHA256SUMS
+
+          Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease --latest=false) ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ ${#prerelease[@]} -gt 0 ]; then
+              gh release edit "$TAG" "${prerelease[@]}"
+            fi
+            gh release upload "$TAG" --clobber release/*
+            gh release edit "$TAG" --draft=false
+          else
+            gh release create "$TAG" --verify-tag --title "krkrsdl3 $TAG" \
+              --notes "$notes" "${prerelease[@]}" release/*
+          fi

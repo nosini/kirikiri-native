@@ -131,6 +131,30 @@ Two traps hit during the first build:
 - PackageKit on openSUSE locks zypper; stop/mask `packagekit.service` if
   installs hang with "System management is locked".
 
+## Releases
+
+Pushing a `v*` tag builds the engine on GitHub Actions
+(`.github/workflows/build-engine.yml`) and publishes it as a release with
+three files:
+
+- `krkrsdl3-linux-x86_64`: the engine, without debug info
+- `krkrsdl3-linux-x86_64.debug`: its debug info, which `gdb` finds through
+  the engine's debug link when both are in the same folder
+- `SHA256SUMS`
+
+A tag with a hyphen (`v2-rc1`) becomes a prerelease. Each release carries a
+build provenance attestation, so a downloaded engine can be traced to the run
+that built it:
+
+```
+gh attestation verify krkrsdl3-linux-x86_64 --repo nosini/kirikiri-native
+```
+
+Tag builds restore the vcpkg cache that a build on `main` saved, but not one
+from another tag. Starting the workflow by hand on `main` (**Actions** →
+**build-engine** → **Run workflow**) before tagging keeps the release build
+from compiling FFmpeg and the other dependencies from scratch.
+
 ## Running headless (for testing)
 
 ```

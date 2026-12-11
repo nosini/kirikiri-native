@@ -62,5 +62,5 @@ cmake --preset "Linux Config"
 cmake --build --preset "Linux Release Build" -j "$(nproc)"
 
 binary=$out/krkrsdl3_build/out/linux/Release/krkrsdl3
-install -m755 "$binary" "$here/dist/krkrsdl3"
+install -D -m755 "$binary" "$here/dist/krkrsdl3"
 printf 'Built %s\nInstalled %s\n' "$binary" "$here/dist/krkrsdl3"
