@@ -1,0 +1,16 @@
+# System packages needed to build krkrsdl3 on openSUSE Tumbleweed.
+# autotools and nasm/yasm are pulled in by vcpkg ports (libxcrypt, ffmpeg).
+automake
+libtool
+m4
+autoconf
+autoconf-archive
+nasm
+yasm
+pkgconf-pkg-config
+zip
+unzip
+cmake
+ninja
+git
+gcc-c++

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Minimal XP3 (KiriKiri) lister/extractor, v1 and v2.
+
+Usage:
+  xp3extract.py list    data.xp3
+  xp3extract.py extract data.xp3 [-o OUTDIR] [--decrypt adler]
+
+Handles per-segment zlib/stored data, File/hnfn/elif entries, adlr name
+mapping, and the adler32-derived XOR obfuscation used by some repacked
+releases (plaintext XOR (adler32(plaintext) & 0xFF), key stored in the
+entry's adlr chunk).
+"""
+
+import argparse
+import io
+import os
+import struct
+import sys
+import zlib
+
+MAGIC = b"XP3\r\n \x0a\x1a\x8b\x67\x01"
+
+
+class Reader:
+    def __init__(self, f):
+        self.f = f
+
+    def read(self, n):
+        d = self.f.read(n)
+        if len(d) != n:
+            raise SystemExit("truncated archive")
+        return d
+
+    def u8(self):
+        return self.read(1)[0]
+
+    def u16(self):
+        return struct.unpack("<H", self.read(2))[0]
+
+    def u32(self):
+        return struct.unpack("<I", self.read(4))[0]
+
+    def u64(self):
+        return struct.unpack("<Q", self.read(8))[0]
+
+
+def utf16_name(data):
+    return data.decode("utf-16-le", "replace")
+
+
+def index_offset(r):
+    r.f.seek(0)
+    if r.read(len(MAGIC)) != MAGIC:
+        raise SystemExit("not an XP3 archive (bad magic)")
+    main_offset = r.u64()
+    r.f.seek(19)
+    if r.u32() == 1:  # v2: pointer to extra header, then flags/size/offset
+        r.f.seek(main_offset)
+        r.u8()               # flags
+        r.u64()              # table size
+        return r.u64()       # table offset
+    return main_offset       # v1
+
+
+def read_table(r):
+    r.f.seek(index_offset(r))
+    compressed = r.u8() != 0
+    size_comp = r.u64()
+    if compressed:
+        r.u64()              # original size, unused
+    data = r.read(size_comp)
+    if compressed:
+        data = zlib.decompress(data)
+    return io.BytesIO(data)
+
+
+def parse_entries(table):
+    fn_map = {}
+    raw = []
+    while True:
+        head = table.read(4)
+        if len(head) < 4:
+            break
+        size = struct.unpack("<Q", table.read(8))[0]
+        raw.append((head, io.BytesIO(table.read(size))))
+    # name tables (hnfn/elif) may come before or after the File entries
+    for head, payload in raw:
+        if head in (b"hnfn", b"eliF"):
+            key = struct.unpack("<I", payload.read(4))[0]
+            n = struct.unpack("<H", payload.read(2))[0]
+            fn_map[key] = utf16_name(payload.read(n * 2))
+    entries = []
+    for head, payload in raw:
+        if head == b"File":
+            entries.append(parse_file_entry(payload, fn_map))
+        elif head not in (b"hnfn", b"eliF"):
+            raise SystemExit("unknown table entry %r" % head)
+    return entries
+
+
+def parse_file_entry(buf, fn_map):
+    info = segm = adlr = None
+    while True:
+        head = buf.read(4)
+        if len(head) < 4:
+            break
+        size = struct.unpack("<Q", buf.read(8))[0]
+        body = io.BytesIO(buf.read(size))
+        if head == b"info":
+            flags = struct.unpack("<I", body.read(4))[0]
+            orig = struct.unpack("<Q", body.read(8))[0]
+            comp = struct.unpack("<Q", body.read(8))[0]
+            n = struct.unpack("<H", body.read(2))[0]
+            info = {"flags": flags, "size": orig, "comp": comp,
+                    "name": utf16_name(body.read(n * 2))}
+        elif head == b"segm":
+            segm = []
+            while len(body.read(24)) == 24:
+                body.seek(-24, 1)
+                segm.append({
+                    "flags": struct.unpack("<I", body.read(4))[0],
+                    "offset": struct.unpack("<Q", body.read(8))[0],
+                    "orig": struct.unpack("<Q", body.read(8))[0],
+                    "comp": struct.unpack("<Q", body.read(8))[0],
+                })
+        elif head == b"adlr":
+            adlr = struct.unpack("<I", body.read(4))[0]
+        # "time" and unknown chunks are ignored
+    if info is None or not segm:
+        raise SystemExit("malformed File entry")
+    path = fn_map.get(adlr) or info["name"]
+    return {"path": clean(path), "size": info["size"], "segments": segm,
+            "adlr": adlr}
+
+
+def clean(path):
+    path = path.replace("\\", "/").lstrip("/")
+    parts = [p for p in path.split("/") if p not in ("", ".", "..")]
+    if parts and parts[0].endswith(":"):
+        parts = parts[1:]
+    return "/".join(parts)
+
+
+def extract(r, entry, outdir, decrypt):
+    chunks = []
+    for s in entry["segments"]:
+        r.f.seek(s["offset"])
+        if s["flags"] & 7:
+            chunks.append(zlib.decompress(r.read(s["comp"])))
+        else:
+            chunks.append(r.read(s["orig"]))
+    data = b"".join(chunks)
+    if decrypt == "adler" and entry.get("adlr") is not None:
+        key = entry["adlr"] & 0xFF
+        data = bytes(b ^ key for b in data)
+    dest = os.path.join(outdir, entry["path"])
+    os.makedirs(os.path.dirname(dest) or outdir, exist_ok=True)
+    with open(dest, "wb") as f:
+        f.write(data)
+    return len(data)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("command", choices=("list", "extract"))
+    ap.add_argument("archive")
+    ap.add_argument("-o", "--out", default="xp3-out")
+    ap.add_argument("--decrypt", choices=("none", "adler"), default="none",
+                    help="adler: undo XOR with adler32(plaintext)&0xFF")
+    args = ap.parse_args()
+
+    with open(args.archive, "rb") as f:
+        r = Reader(f)
+        entries = parse_entries(read_table(r))
+        total = sum(e["size"] for e in entries)
+        print("%d entries, %d bytes uncompressed" % (len(entries), total))
+        if args.command == "list":
+            for e in entries:
+                print("%12d  %s" % (e["size"], e["path"]))
+        else:
+            for e in entries:
+                extract(r, e, args.out, args.decrypt)
+            print("extracted to %s" % args.out)
+
+
+if __name__ == "__main__":
+    main()

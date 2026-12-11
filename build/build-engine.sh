@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Build krkrsdl3 (Linux) from source: vcpkg dependencies + the engine.
+#
+# Usage: VCPKG_ROOT=/path/to/vcpkg ./build-engine.sh [output-dir]
+#
+# The clone of vcpkg must be complete (not shallow): krkrsdl3_build pins a
+# baseline commit that a shallow clone does not contain.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:-$here/build/out}
+VCPKG_ROOT=${VCPKG_ROOT:-$out/vcpkg}
+export VCPKG_ROOT
+
+mkdir -p "$out"
+
+if [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
+    git clone https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+    "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+fi
+
+if [ ! -d "$out/krkrsdl3_build/.git" ]; then
+    git clone --recursive https://github.com/krkrsdl3/krkrsdl3_build "$out/krkrsdl3_build"
+fi
+
+# SDL3 menu bar for Window.menu (Linux). The patches are against the revisions
+# pinned by krkrsdl3_build; a newer pin needs a rebase.
+apply_patch() {
+    local repo=$1 patch=$2
+    if git -C "$repo" apply --check "$patch" 2>/dev/null; then
+        git -C "$repo" apply "$patch"
+        echo "applied $(basename "$patch")"
+    elif git -C "$repo" apply --reverse --check "$patch" 2>/dev/null; then
+        echo "$(basename "$patch") already applied"
+    else
+        echo "error: $(basename "$patch") does not apply; the engine revision changed" >&2
+        exit 1
+    fi
+}
+
+if [ -f "$here/patches/krkrsdl3-build-menu.patch" ]; then
+    apply_patch "$out/krkrsdl3_build" "$here/patches/krkrsdl3-build-menu.patch"
+fi
+if [ -f "$here/patches/window-menu.patch" ]; then
+    apply_patch "$out/krkrsdl3_build/cpp" "$here/patches/window-menu.patch"
+fi
+
+cd "$out/krkrsdl3_build"
+cmake --preset "Linux Config"
+cmake --build --preset "Linux Release Build" -j "$(nproc)"
+
+binary=$out/krkrsdl3_build/out/linux/Release/krkrsdl3
+install -m755 "$binary" "$here/dist/krkrsdl3"
+printf 'Built %s\nInstalled %s\n' "$binary" "$here/dist/krkrsdl3"
