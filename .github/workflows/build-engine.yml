@@ -26,7 +26,7 @@ jobs:
       # cache restore cannot get in the way of the clone in build-engine.sh.
       VCPKG_DOWNLOADS: ${{ github.workspace }}/.vcpkg-downloads
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Toolchain
         run: |
@@ -44,7 +44,7 @@ jobs:
       # own entries or main's: each run saves under a key of its own, and the
       # prefix restores the newest one. A manual run on main keeps tag builds warm.
       - name: Cache vcpkg packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/vcpkg/archives
@@ -79,7 +79,7 @@ jobs:
           cat release/SHA256SUMS
 
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: krkrsdl3-linux-x86_64
           path: release/
@@ -95,10 +95,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: krkrsdl3-linux-x86_64
           path: release
@@ -109,7 +109,7 @@ jobs:
       # Lets anyone check that a downloaded engine came from this workflow:
       #   gh attestation verify krkrsdl3-linux-x86_64 --repo nosini/kirikiri-native
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             release/krkrsdl3-linux-x86_64
