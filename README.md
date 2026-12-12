@@ -20,6 +20,7 @@ deploy/prepare-tree.sh   adds the .cf and default.ttf a loose tree needs
 tools/xp3extract.py      XP3 unpacker (v1/v2, zlib, adler-XOR releases)
 patches/window-menu.patch SDL3 menu bar for Window.menu (engine source)
 patches/krkrsdl3-build-menu.patch adds it to the Linux build
+patches/mouse-wheel.patch  wheel direction and position fix (engine source)
 docs/port-notes.md       engine findings, bugs, and why the tree is flat
 ```
 
@@ -196,6 +197,13 @@ and Android targets keep their own native menu paths. `window-menu.patch`
 changes `sdl3_app.cpp`, `linux_core.cpp`, `tjsNativeMenuItem.cpp` and
 `TVPCompositor.*`, and adds `sdl3_menu.{h,cpp}`;
 `krkrsdl3-build-menu.patch` adds the new source file to the Linux build.
+
+`mouse-wheel.patch` corrects the SDL3 mouse wheel input. Upstream sends the
+wheel direction inverted, so scrolling down moved up a backlog, and it passes
+the scroll amount where the cursor position belongs. With the patch, scrolling
+up sends a positive delta, as in Win32's `WM_MOUSEWHEEL`, and the event carries
+the cursor position in game coordinates. Fractional touchpad deltas are added
+up into whole 120-unit notches.
 
 ## Licensing
 

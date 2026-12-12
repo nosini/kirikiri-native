@@ -1,0 +1,69 @@
+diff --git a/core/main/WindowManager.cpp b/core/main/WindowManager.cpp
+index 345b4d8..9561d90 100644
+--- a/core/main/WindowManager.cpp
++++ b/core/main/WindowManager.cpp
+@@ -283,12 +283,33 @@ void KRKR_Trig_MouseMove(int x, int y)
+     TVPPushEnvironNoise(&pos, sizeof(pos));
+ }
+ //---------------------------------------------------------------------------
+-void KRKR_Trig_MouseScroll(int dx, int dy, int x, int y)
++void KRKR_Trig_MouseScroll(float dx, float dy, int x, int y)
+ {
++    (void)dx; // KiriKiri has no horizontal wheel event
+     TVPWindow* win = TVPGetActiveWindow();
+     if (win == NULL)
+         return;
+-    win->OnMouseWheel(TVPGetCurrentShiftKeyState(), dy > 0 ? -120 : 120, x, y);
++    TVPSprite* tmp = win->pSprite;
++    if (tmp == NULL)
++        return;
++
++    // SDL: positive dy scrolls away from the user (up), in notches that may be
++    // fractional on smooth-scrolling devices. KiriKiri follows WM_MOUSEWHEEL:
++    // positive delta is up, WHEEL_DELTA (120) per notch. Whole notches are
++    // accumulated so a touchpad does not send one event per tiny movement.
++    static float pending = 0.0f;
++    if ((pending > 0.0f && dy < 0.0f) || (pending < 0.0f && dy > 0.0f))
++        pending = 0.0f;
++    pending += dy;
++    int notches = static_cast<int>(pending);
++    if (notches == 0)
++        return;
++    pending -= static_cast<float>(notches);
++
++    int lx = (x - tmp->xPos) / tmp->scale;
++    int ly = (y - tmp->yPos) / tmp->scaleY;
++    TVPPostInputEvent(new tTVPOnMouseWheelInputEvent(win, TVPGetCurrentShiftKeyState(),
++                                                     notches * 120, lx, ly));
+ }
+ //---------------------------------------------------------------------------
+ void KRKR_Trig_KeyDown(int vk)
+diff --git a/core/main/WindowManager.h b/core/main/WindowManager.h
+index ea8dc74..3aee387 100644
+--- a/core/main/WindowManager.h
++++ b/core/main/WindowManager.h
+@@ -36,7 +36,7 @@ TVPSprite* KRKR_Get_Current_Sprite();
+ void KRKR_Trig_MouseDown(tTVPMouseButton mouseId, int x, int y);
+ void KRKR_Trig_MouseUp(tTVPMouseButton mouseId, int x, int y, bool generateClick = true);
+ void KRKR_Trig_MouseMove(int x, int y);
+-void KRKR_Trig_MouseScroll(int dx, int dy, int x, int y);
++void KRKR_Trig_MouseScroll(float dx, float dy, int x, int y);
+ void KRKR_Trig_KeyDown(int vk);
+ void KRKR_Trig_KeyUp(int vk);
+ void KRKR_Trig_TextInput(std::string text);
+diff --git a/environ/sdl3/sdl3_app.cpp b/environ/sdl3/sdl3_app.cpp
+index f0ba08e..2f66d3e 100644
+--- a/environ/sdl3/sdl3_app.cpp
++++ b/environ/sdl3/sdl3_app.cpp
+@@ -795,8 +795,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
+         }
+         case SDL_EVENT_MOUSE_WHEEL:
+         {
+-            krkrsdl3::KRKR_Trig_MouseScroll(event->wheel.x, event->wheel.y, event->wheel.x,
+-                                                event->wheel.y);
++            krkrsdl3::KRKR_Trig_MouseScroll(event->wheel.x, event->wheel.y,
++                                            static_cast<int>(event->wheel.mouse_x),
++                                            static_cast<int>(event->wheel.mouse_y));
+             break;
+         }
+ #endif

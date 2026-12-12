@@ -59,6 +59,11 @@ fi
 if [ -f "$here/patches/window-menu.patch" ]; then
     apply_patch "$out/krkrsdl3_build/cpp" "$here/patches/window-menu.patch"
 fi
+# Mouse wheel: correct direction, cursor position and smooth-scroll deltas.
+# Applies on top of window-menu.patch.
+if [ -f "$here/patches/mouse-wheel.patch" ]; then
+    apply_patch "$out/krkrsdl3_build/cpp" "$here/patches/mouse-wheel.patch"
+fi
 
 cd "$out/krkrsdl3_build"
 cmake --preset "Linux Config"
