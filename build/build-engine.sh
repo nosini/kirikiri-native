@@ -64,6 +64,10 @@ fi
 if [ -f "$here/patches/mouse-wheel.patch" ]; then
     apply_patch "$out/krkrsdl3_build/cpp" "$here/patches/mouse-wheel.patch"
 fi
+# Word wrapping for KAG3 MessageLayer and HistoryLayer.
+if [ -f "$here/patches/word-wrap.patch" ]; then
+    apply_patch "$out/krkrsdl3_build/cpp" "$here/patches/word-wrap.patch"
+fi
 
 cd "$out/krkrsdl3_build"
 cmake --preset "Linux Config"

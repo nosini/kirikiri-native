@@ -1,0 +1,1545 @@
+diff --git a/core/script/TVPScript.cpp b/core/script/TVPScript.cpp
+index bddfa50..99a4bbf 100644
+--- a/core/script/TVPScript.cpp
++++ b/core/script/TVPScript.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "tjsCommHead.h"
+ #include "TVPScript.h"
++#include <cstdlib>
+ 
+ #include "tjs.h"
+ #include "tjsDebug.h"
+@@ -1022,6 +1023,762 @@ void TVPDumpScriptEngine()
+ 
+ bool TVPStartupSuccess = false;
+ //---------------------------------------------------------------------------
++// Word-wrapping hook for KAG3 MessageLayer and HistoryLayer.
++// Prevents Western words from splitting mid-word at relinePos while leaving
++// CJK text, vertical text, and autoReturn=false untouched.
++// Disable with KRKR_WORD_WRAP=0.
++//---------------------------------------------------------------------------
++static const char kTVPWordWrapHookScript[] = R"KRKR_WW(
++if (typeof global.__krkr_ww == "undefined") {
++    global.__krkr_ww = %[
++        isSpace: function(c) {
++            return c == 0x20 || c == 0x09 || c == 0x3000;
++        },
++        isCJK: function(c) {
++            return (c >= 0x3001 && c <= 0x303F) ||
++                   (c >= 0x3040 && c <= 0x309F) ||
++                   (c >= 0x30A0 && c <= 0x30FF) ||
++                   (c >= 0x31F0 && c <= 0x31FF) ||
++                   (c >= 0x3400 && c <= 0x4DBF) ||
++                   (c >= 0x4E00 && c <= 0x9FFF) ||
++                   (c >= 0xAC00 && c <= 0xD7AF) ||
++                   (c >= 0xF900 && c <= 0xFAFF) ||
++                   (c >= 0xFF01 && c <= 0xFF9F);
++        },
++        isLower: function(c) {
++            return c >= 0x61 && c <= 0x7A;
++        },
++        isUpper: function(c) {
++            return c >= 0x41 && c <= 0x5A;
++        },
++        isWordChar: function(c) {
++            return (c >= 0x30 && c <= 0x39) ||
++                   (c >= 0x41 && c <= 0x5A) ||
++                   (c >= 0x61 && c <= 0x7A) ||
++                   (c >= 0xC0 && c <= 0x024F) ||
++                   (c >= 0x0370 && c <= 0x052F) ||
++                   c == 0x5F;
++        },
++        isBreakAfter: function(c) {
++            return c == 0x2D || c == 0x2F || c == 0x2013 || c == 0x2014 || c == 0x2026;
++        },
++        isClosingOrDash: function(c) {
++            return c == 0x2E || c == 0x2C || c == 0x21 || c == 0x3F ||
++                   c == 0x3A || c == 0x3B || c == 0x22 || c == 0x27 ||
++                   c == 0x29 || c == 0x5D || c == 0x7D || c == 0x2D ||
++                   c == 0x2013 || c == 0x2014 || c == 0x2019 || c == 0x201D ||
++                   c == 0x2026;
++        },
++        scanWord: function(firstCh, rest) {
++            var ww = global.__krkr_ww;
++            var buf = firstCh;
++            var hasWord = false;
++            var dotRun = 0;
++            var lowerRun = 0;
++            var prevLowerRun = 0;
++            var pendingBreak = false;
++            var pendingSentenceDot = false;
++
++            if (firstCh != "") {
++                var fc = #firstCh;
++                if (ww.isWordChar(fc)) {
++                    hasWord = true;
++                    if (ww.isLower(fc)) lowerRun = 1;
++                } else if (fc == 0x2E) {
++                    dotRun = 1;
++                }
++            }
++
++            if (rest === void || rest === null || typeof rest != "String")
++                return buf;
++
++            var len = rest.length;
++            var i = 0;
++            var count = firstCh.length;
++            while (i < len && count < 128) {
++                var ch = rest[i];
++                var code = #ch;
++                if (code == 0x5B) {
++                    if (i + 1 < len && rest[i + 1] == "[") {
++                        i++;
++                    } else {
++                        break;
++                    }
++                }
++                if (code <= 0x20 || code == 0x3000)
++                    break;
++                if (ww.isCJK(code))
++                    break;
++                if (pendingBreak) {
++                    if (!ww.isClosingOrDash(code))
++                        break;
++                } else if (pendingSentenceDot) {
++                    if (ww.isUpper(code))
++                        break;
++                    pendingSentenceDot = false;
++                }
++                buf += ch;
++                i++;
++                count++;
++                if (ww.isWordChar(code)) {
++                    hasWord = true;
++                    dotRun = 0;
++                    pendingBreak = false;
++                    lowerRun = ww.isLower(code) ? lowerRun + 1 : 0;
++                } else if (code == 0x2E) {
++                    if (dotRun == 0) prevLowerRun = lowerRun;
++                    lowerRun = 0;
++                    dotRun++;
++                    if (hasWord && dotRun >= 2) {
++                        pendingBreak = true;
++                        pendingSentenceDot = false;
++                    } else if (hasWord && dotRun == 1 && prevLowerRun >= 2) {
++                        pendingSentenceDot = true;
++                    }
++                } else if (ww.isBreakAfter(code)) {
++                    dotRun = 0;
++                    lowerRun = 0;
++                    pendingSentenceDot = false;
++                    if (hasWord) pendingBreak = true;
++                } else {
++                    dotRun = 0;
++                    lowerRun = 0;
++                    pendingSentenceDot = false;
++                }
++            }
++            return buf;
++        },
++        getConductor: function(layer) {
++            try {
++                if (typeof layer.window == "Object" && layer.window !== null) {
++                    var w = layer.window;
++                    if (typeof w.conductor == "Object" && w.conductor !== null)
++                        return w.conductor;
++                }
++            } catch (e) {}
++            try {
++                if (typeof global.kag == "Object" && global.kag !== null &&
++                    typeof global.kag.conductor == "Object" && global.kag.conductor !== null)
++                    return global.kag.conductor;
++            } catch (e) {}
++            return void;
++        },
++        getParserRest: function(cond, ch) {
++            if (cond === void || cond === null)
++                return void;
++            try {
++                if (typeof cond.lastCh == "String" && cond.lastCh == ch &&
++                    typeof cond.curLineRest == "String")
++                    return cond.curLineRest;
++            } catch (e) {}
++            return void;
++        },
++        isWordStartAfterState: function(layer, chCode) {
++            var ww = global.__krkr_ww;
++            var prev = (typeof layer.__krkr_ww_prevCh == "String") ? layer.__krkr_ww_prevCh : "";
++            if (prev == "")
++                return true;
++            var pc = #prev;
++            if (ww.isSpace(pc) || ww.isCJK(pc))
++                return true;
++            var dotRun = (typeof layer.__krkr_ww_dotRun == "Integer") ? layer.__krkr_ww_dotRun : 0;
++            var prevLowerRun = (typeof layer.__krkr_ww_prevLowerRun == "Integer") ? layer.__krkr_ww_prevLowerRun : 0;
++            var hasWord = (typeof layer.__krkr_ww_hasWord != "undefined") && layer.__krkr_ww_hasWord;
++            if (hasWord && ww.isBreakAfter(pc) && !ww.isClosingOrDash(chCode))
++                return true;
++            if (hasWord && dotRun >= 2 && !ww.isClosingOrDash(chCode))
++                return true;
++            if (hasWord && dotRun == 1 && prevLowerRun >= 2 && ww.isUpper(chCode))
++                return true;
++            return false;
++        },
++        updateStateAfterCh: function(layer, ch) {
++            var ww = global.__krkr_ww;
++            var code = #ch;
++            var dotRun = (typeof layer.__krkr_ww_dotRun == "Integer") ? layer.__krkr_ww_dotRun : 0;
++            var lowerRun = (typeof layer.__krkr_ww_lowerRun == "Integer") ? layer.__krkr_ww_lowerRun : 0;
++            var prevLowerRun = (typeof layer.__krkr_ww_prevLowerRun == "Integer") ? layer.__krkr_ww_prevLowerRun : 0;
++            var hasWord = (typeof layer.__krkr_ww_hasWord != "undefined") && layer.__krkr_ww_hasWord;
++
++            if (ww.isSpace(code) || ww.isCJK(code)) {
++                hasWord = false;
++                dotRun = 0;
++                lowerRun = 0;
++                prevLowerRun = 0;
++            } else if (ww.isWordChar(code)) {
++                hasWord = true;
++                dotRun = 0;
++                lowerRun = ww.isLower(code) ? lowerRun + 1 : 0;
++                prevLowerRun = 0;
++            } else if (code == 0x2E) {
++                if (dotRun == 0) prevLowerRun = lowerRun;
++                lowerRun = 0;
++                dotRun++;
++            } else {
++                dotRun = 0;
++                lowerRun = 0;
++                prevLowerRun = 0;
++            }
++
++            layer.__krkr_ww_prevCh = ch;
++            layer.__krkr_ww_dotRun = dotRun;
++            layer.__krkr_ww_lowerRun = lowerRun;
++            layer.__krkr_ww_prevLowerRun = prevLowerRun;
++            layer.__krkr_ww_hasWord = hasWord;
++        },
++        resetLayerState: function(layer) {
++            layer.__krkr_ww_prevCh = "";
++            layer.__krkr_ww_dotRun = 0;
++            layer.__krkr_ww_lowerRun = 0;
++            layer.__krkr_ww_prevLowerRun = 0;
++            layer.__krkr_ww_hasWord = false;
++        },
++        measureMessageWord: function(layer, font, text, pitch) {
++            var savedFace, savedH, savedB, savedI;
++            var tempFont = false;
++            try {
++                var needsFont = (typeof layer.fontChanged != "undefined" && layer.fontChanged) ||
++                                (typeof layer.sizeChanged != "undefined" && layer.sizeChanged);
++                if (needsFont) {
++                    savedFace = font.face;
++                    savedH = font.height;
++                    savedB = font.bold;
++                    savedI = font.italic;
++                    tempFont = true;
++                    if (typeof layer.userFace == "String" && layer.userFace != "" &&
++                        typeof layer.fontChanged != "undefined" && layer.fontChanged)
++                        font.face = layer.userFace;
++                    if (typeof layer._fontSize == "Integer" && layer._fontSize > 0)
++                        font.height = -layer._fontSize;
++                    else if (typeof layer.fontSize == "Integer" && layer.fontSize != 0)
++                        font.height = layer.fontSize;
++                    if (typeof layer.bold != "undefined")
++                        font.bold = !!layer.bold;
++                    if (typeof layer.italic != "undefined")
++                        font.italic = !!layer.italic;
++                }
++            } catch (e) { tempFont = false; }
++
++            var w = font.getTextWidth(text);
++
++            if (tempFont) {
++                try {
++                    font.face = savedFace;
++                    font.height = savedH;
++                    font.bold = savedB;
++                    font.italic = savedI;
++                } catch (e) {}
++            }
++
++            if (pitch > 0 && text.length > 1)
++                w += pitch * (text.length - 1);
++            return w;
++        },
++        callOrigProcessCh: function(layer, ch, fromClass) {
++            if (!fromClass && typeof layer.__krkr_ww_origInstCh == "Object")
++                return layer.__krkr_ww_origInstCh(ch);
++            return (global.__krkr_ww.origClsCh incontextof layer)(ch);
++        },
++        runProcessCh: function(layer, ch, fromClass) {
++            var ww = global.__krkr_ww;
++            if (typeof layer.__krkr_ww_inCall != "undefined" && layer.__krkr_ww_inCall)
++                return ww.callOrigProcessCh(layer, ch, fromClass);
++
++            layer.__krkr_ww_inCall = true;
++            try {
++                var limit = 0;
++                if (typeof layer.relinexpos == "Integer" || typeof layer.relinexpos == "Real")
++                    limit = +layer.relinexpos;
++                else if (typeof layer.relinePos == "Integer" || typeof layer.relinePos == "Real")
++                    limit = +layer.relinePos;
++
++                var canWrap = (typeof ch == "String" && ch.length == 1 &&
++                               typeof layer.autoReturn != "undefined" && layer.autoReturn &&
++                               (typeof layer.vertical == "undefined" || !layer.vertical) &&
++                               (typeof layer.x == "Integer" || typeof layer.x == "Real") &&
++                               (typeof layer.y == "Integer" || typeof layer.y == "Real") &&
++                               limit > 0 &&
++                               typeof layer.reline == "Object");
++
++                if (canWrap) {
++                    var marginL = 0;
++                    if (typeof layer.marginL == "Integer" || typeof layer.marginL == "Real")
++                        marginL = +layer.marginL;
++                    var indentX = 0;
++                    if ((typeof layer.indentxpos == "Integer" || typeof layer.indentxpos == "Real") &&
++                        +layer.indentxpos > 0)
++                        indentX = +layer.indentxpos;
++                    var lineStartX = marginL + indentX;
++
++                    var curX = +layer.x;
++                    var curY = +layer.y;
++
++                    if (typeof layer.__krkr_ww_prevX == "undefined" ||
++                        curX != layer.__krkr_ww_prevX || curY != layer.__krkr_ww_prevY) {
++                        ww.resetLayerState(layer);
++                        layer.__krkr_ww_skipSpace = false;
++                    }
++
++                    if (ch == " " && typeof layer.__krkr_ww_skipSpacePage != "undefined" &&
++                        layer.__krkr_ww_skipSpacePage && curX <= lineStartX) {
++                        layer.__krkr_ww_skipSpacePage = false;
++                        layer.__krkr_ww_skipSpace = true;
++                        layer.__krkr_ww_prevX = curX;
++                        layer.__krkr_ww_prevY = curY;
++                        layer.__krkr_ww_inCall = false;
++                        return false;
++                    }
++                    layer.__krkr_ww_skipSpacePage = false;
++
++                    if (ch == " " && typeof layer.__krkr_ww_skipSpace != "undefined" &&
++                        layer.__krkr_ww_skipSpace && curX <= lineStartX) {
++                        layer.__krkr_ww_prevX = curX;
++                        layer.__krkr_ww_prevY = curY;
++                        layer.__krkr_ww_inCall = false;
++                        return false;
++                    }
++
++                    var font = void;
++                    if (typeof layer.lineLayer == "Object" && layer.lineLayer !== null &&
++                        typeof layer.lineLayer.font == "Object" && layer.lineLayer.font !== null)
++                        font = layer.lineLayer.font;
++                    else if (typeof layer.font == "Object" && layer.font !== null)
++                        font = layer.font;
++
++                    var rest = ww.getParserRest(ww.getConductor(layer), ch);
++                    if (font !== void && rest !== void && limit > lineStartX && curX > lineStartX) {
++                        var pitch = 0;
++                        if (typeof layer.pitch == "Integer" || typeof layer.pitch == "Real")
++                            pitch = +layer.pitch;
++
++                        var code = #ch;
++                        if (code == 0x20) {
++                            var nextWord = ww.scanWord("", rest);
++                            if (nextWord != "") {
++                                var w = ww.measureMessageWord(layer, font, " " + nextWord, pitch);
++                                if (curX + w >= limit) {
++                                    var full = layer.reline();
++                                    ww.resetLayerState(layer);
++                                    if (full) {
++                                        layer.__krkr_ww_skipSpacePage = true;
++                                        layer.__krkr_ww_inCall = false;
++                                        return full;
++                                    }
++                                    layer.__krkr_ww_skipSpace = true;
++                                    layer.__krkr_ww_prevX = +layer.x;
++                                    layer.__krkr_ww_prevY = +layer.y;
++                                    layer.__krkr_ww_inCall = false;
++                                    return false;
++                                }
++                            }
++                        } else if (!ww.isSpace(code) && !ww.isCJK(code) &&
++                                   ww.isWordStartAfterState(layer, code)) {
++                            var word = ww.scanWord(ch, rest);
++                            if (word.length >= 2) {
++                                var w2 = ww.measureMessageWord(layer, font, word, pitch);
++                                if (curX + w2 >= limit) {
++                                    var full2 = layer.reline();
++                                    ww.resetLayerState(layer);
++                                    if (full2) {
++                                        layer.__krkr_ww_inCall = false;
++                                        return full2;
++                                    }
++                                    layer.__krkr_ww_skipSpace = false;
++                                }
++                            }
++                        }
++                    }
++
++                    layer.__krkr_ww_skipSpace = false;
++                }
++
++                var ret = ww.callOrigProcessCh(layer, ch, fromClass);
++
++                if (canWrap && !ret) {
++                    ww.updateStateAfterCh(layer, ch);
++                    layer.__krkr_ww_prevX = +layer.x;
++                    layer.__krkr_ww_prevY = +layer.y;
++                }
++                layer.__krkr_ww_inCall = false;
++                return ret;
++            } catch (e) {
++                layer.__krkr_ww_inCall = false;
++                throw e;
++            }
++        },
++)KRKR_WW"
++R"KRKR_WW(        getHistoryCurLine: function(h) {
++            try {
++                if (typeof h.currentLine == "String")
++                    return h.currentLine;
++                if (typeof h.everypage != "undefined" && h.everypage) {
++                    if (typeof h.data == "Object" && h.data !== null && typeof h.dataPos == "Integer") {
++                        var page = h.data[h.dataPos];
++                        if (typeof page == "Object" && page !== null && page.count > 0) {
++                            var s = page[page.count - 1];
++                            if (typeof s == "String") return s;
++                        }
++                    }
++                    return void;
++                }
++                if (typeof h.lastLine == "String")
++                    return h.lastLine;
++                if (typeof h.data == "Object" && h.data !== null && typeof h.dataPos == "Integer") {
++                    var line = h.data[h.dataPos];
++                    if (typeof line == "String") return line;
++                }
++            } catch (e) {}
++            return void;
++        },
++        isWordStartAfterLine: function(curLine, chCode) {
++            var ww = global.__krkr_ww;
++            var len = curLine.length;
++            if (len == 0)
++                return true;
++            var prev = curLine[len - 1];
++            var pc = #prev;
++            if (ww.isSpace(pc) || ww.isCJK(pc))
++                return true;
++            if (ww.isBreakAfter(pc) && !ww.isClosingOrDash(chCode)) {
++                for (var i = len - 2; i >= 0; i--) {
++                    var c = #curLine[i];
++                    if (ww.isSpace(c) || ww.isCJK(c)) return false;
++                    if (ww.isWordChar(c)) return true;
++                }
++                return false;
++            }
++            if (pc == 0x2E) {
++                var dots = 0;
++                var j = len - 1;
++                while (j >= 0 && #curLine[j] == 0x2E) { dots++; j--; }
++                if (dots >= 2 && !ww.isClosingOrDash(chCode)) {
++                    for (var k = j; k >= 0; k--) {
++                        var c2 = #curLine[k];
++                        if (ww.isSpace(c2) || ww.isCJK(c2)) return false;
++                        if (ww.isWordChar(c2)) return true;
++                    }
++                    return false;
++                }
++                if (dots == 1 && ww.isUpper(chCode) && j >= 1 &&
++                    ww.isLower(#curLine[j]) && ww.isLower(#curLine[j - 1]))
++                    return true;
++            }
++            return false;
++        },
++        findBacklogSplitIndex: function(prevLine) {
++            var ww = global.__krkr_ww;
++            var len = prevLine.length;
++            if (len < 2) return -1;
++            var i = len - 1;
++            while (i > 0) {
++                var c = #prevLine[i];
++                if (ww.isSpace(c) || ww.isCJK(c))
++                    return -1;
++                var p = #prevLine[i - 1];
++                if (ww.isSpace(p)) {
++                    var k = i - 1;
++                    while (k >= 0 && ww.isSpace(#prevLine[k])) k--;
++                    return (k >= 0) ? i : -1;
++                }
++                if (ww.isCJK(p) || (ww.isBreakAfter(p) && !ww.isClosingOrDash(c)))
++                    return i;
++                if (p == 0x2E && !ww.isClosingOrDash(c)) {
++                    if (i >= 2 && #prevLine[i - 2] == 0x2E)
++                        return i;
++                    if (ww.isUpper(c) && i >= 3 &&
++                        ww.isLower(#prevLine[i - 2]) && ww.isLower(#prevLine[i - 3]))
++                        return i;
++                }
++                i--;
++            }
++            return -1;
++        },
++        callOrigHistoryStore: function(layer, ch, fromClass) {
++            if (!fromClass && typeof layer.__krkr_ww_origInstStore == "Object")
++                return layer.__krkr_ww_origInstStore(ch);
++            return (global.__krkr_ww.origClsStore incontextof layer)(ch);
++        },
++        runHistoryStore: function(layer, ch, fromClass) {
++            var ww = global.__krkr_ww;
++            if (typeof layer.__krkr_ww_inCall != "undefined" && layer.__krkr_ww_inCall)
++                return ww.callOrigHistoryStore(layer, ch, fromClass);
++
++            layer.__krkr_ww_inCall = true;
++            try {
++                var canWrap = (typeof ch == "String" && ch.length == 1 &&
++                               (typeof layer.verticalView == "undefined" || !layer.verticalView) &&
++                               (typeof layer.autoReturn == "undefined" || layer.autoReturn));
++
++                var wrappedByUs = false;
++                var prevPos = void;
++                var prevLine = void;
++
++                if (canWrap) {
++                    var curLine = ww.getHistoryCurLine(layer);
++                    if (curLine !== void) {
++                        if (curLine == "" && ch == " " &&
++                            typeof layer.__krkr_ww_skipSpace != "undefined" && layer.__krkr_ww_skipSpace) {
++                            layer.__krkr_ww_skipSpace = false;
++                            layer.__krkr_ww_inCall = false;
++                            return;
++                        }
++                        if (curLine != "")
++                            layer.__krkr_ww_skipSpace = false;
++
++                        var rest = ww.getParserRest(ww.getConductor(layer), ch);
++                        if (curLine != "" && rest !== void && typeof layer.reline == "Object") {
++                            var code = #ch;
++                            var usePixels = ((typeof layer.relinePos == "Integer" || typeof layer.relinePos == "Real") &&
++                                             +layer.relinePos > 0 &&
++                                             typeof layer.font == "Object" && layer.font !== null);
++                            var useChars = (!usePixels && typeof layer.maxChars == "Integer" && layer.maxChars > 0);
++
++                            if (usePixels || useChars) {
++                                var curW = 0;
++                                var limit = 0;
++                                if (usePixels) {
++                                    limit = +layer.relinePos;
++                                    curW = layer.font.getTextWidth(curLine);
++                                    if (typeof layer.currentLine != "String" &&
++                                        typeof layer.lineStart == "Object" && layer.lineStart !== null &&
++                                        typeof layer.dataPos == "Integer") {
++                                        var ls = layer.lineStart[layer.dataPos];
++                                        if ((typeof ls == "Integer" || typeof ls == "Real") && +ls > 0)
++                                            curW += +ls;
++                                    }
++                                } else {
++                                    limit = +layer.maxChars;
++                                    curW = curLine.length;
++                                }
++
++                                if (code == 0x20) {
++                                    var nextWord = ww.scanWord("", rest);
++                                    if (nextWord != "") {
++                                        var addW = usePixels ? layer.font.getTextWidth(" " + nextWord) : (1 + nextWord.length);
++                                        if (curW + addW >= limit) {
++                                            layer.reline();
++                                            layer.__krkr_ww_skipSpace = true;
++                                            layer.__krkr_ww_inCall = false;
++                                            return;
++                                        }
++                                    }
++                                } else if (!ww.isSpace(code) && !ww.isCJK(code) &&
++                                           ww.isWordStartAfterLine(curLine, code)) {
++                                    var word = ww.scanWord(ch, rest);
++                                    if (word.length >= 2) {
++                                        var wordW = usePixels ? layer.font.getTextWidth(word) : word.length;
++                                        if (curW + wordW >= limit) {
++                                            layer.reline();
++                                            layer.__krkr_ww_skipSpace = false;
++                                            wrappedByUs = true;
++                                        }
++                                    }
++                                }
++                            }
++                        }
++
++                        if (!wrappedByUs &&
++                            (typeof layer.everypage == "undefined" || !layer.everypage) &&
++                            typeof layer.data == "Object" && layer.data !== null &&
++                            typeof layer.dataPos == "Integer") {
++                            prevPos = layer.dataPos;
++                            prevLine = (typeof layer.currentLine == "String") ? layer.currentLine : layer.data[prevPos];
++                        }
++                    }
++                }
++
++                var ret = ww.callOrigHistoryStore(layer, ch, fromClass);
++
++                if (canWrap && !wrappedByUs && prevPos !== void &&
++                    typeof prevLine == "String" && layer.dataPos != prevPos &&
++                    layer.data[prevPos] == prevLine) {
++                    var usesCurLine = (typeof layer.currentLine == "String");
++                    var newLineVal = usesCurLine ? layer.currentLine : layer.data[layer.dataPos];
++                    if (newLineVal == ch) {
++                        var ccode = #ch;
++                        if (ccode == 0x20) {
++                            if (usesCurLine)
++                                layer.currentLine = "";
++                            else
++                                layer.data[layer.dataPos] = "";
++                            if (typeof layer.currentPos == "Integer" || typeof layer.currentPos == "Real")
++                                layer.currentPos = 0;
++                        } else if (!ww.isCJK(ccode)) {
++                            var splitIdx = ww.findBacklogSplitIndex(prevLine);
++                            if (splitIdx > 0) {
++                                var prefixEnd = splitIdx;
++                                while (prefixEnd > 0 && ww.isSpace(#prevLine[prefixEnd - 1]))
++                                    prefixEnd--;
++                                if (prefixEnd > 0) {
++                                    var tail = prevLine.substring(splitIdx);
++                                    layer.data[prevPos] = prevLine.substring(0, prefixEnd);
++                                    if (usesCurLine)
++                                        layer.currentLine = tail + ch;
++                                    else
++                                        layer.data[layer.dataPos] = tail + ch;
++                                    if ((typeof layer.currentPos == "Integer" || typeof layer.currentPos == "Real") &&
++                                        typeof layer.font == "Object" && layer.font !== null)
++                                        layer.currentPos = layer.font.getTextWidth(tail + ch);
++                                }
++                            }
++                        }
++                    }
++                }
++
++                layer.__krkr_ww_inCall = false;
++                return ret;
++            } catch (e) {
++                layer.__krkr_ww_inCall = false;
++                throw e;
++            }
++        },
++        wrapMessageLayerInstance: function(layer) {
++            if (layer === void || layer === null || typeof layer != "Object")
++                return;
++            if (typeof layer.__krkr_ww_wrapped != "undefined")
++                return;
++            if (typeof layer.processCh != "Object")
++                return;
++            layer.__krkr_ww_wrapped = true;
++            layer.__krkr_ww_origInstCh = layer.processCh;
++            layer.processCh = (function(ch) {
++                return global.__krkr_ww.runProcessCh(this, ch, false);
++            }) incontextof layer;
++        },
++        wrapHistoryLayerInstance: function(layer) {
++            if (layer === void || layer === null || typeof layer != "Object")
++                return;
++            if (typeof layer.__krkr_ww_wrapped != "undefined")
++                return;
++            if (typeof layer.store != "Object")
++                return;
++            layer.__krkr_ww_wrapped = true;
++            layer.__krkr_ww_origInstStore = layer.store;
++            layer.store = (function(ch) {
++                return global.__krkr_ww.runHistoryStore(this, ch, false);
++            }) incontextof layer;
++        },
++        wrapWindow: function(win) {
++            var ww = global.__krkr_ww;
++            if (win === void || win === null || typeof win != "Object")
++                return;
++            try {
++                if (typeof win.fore == "Object" && win.fore !== null &&
++                    typeof win.fore.messages == "Object" && win.fore.messages !== null) {
++                    for (var i = 0; i < win.fore.messages.count; i++)
++                        ww.wrapMessageLayerInstance(win.fore.messages[i]);
++                }
++            } catch (e) {}
++            try {
++                if (typeof win.back == "Object" && win.back !== null &&
++                    typeof win.back.messages == "Object" && win.back.messages !== null) {
++                    for (var i = 0; i < win.back.messages.count; i++)
++                        ww.wrapMessageLayerInstance(win.back.messages[i]);
++                }
++            } catch (e) {}
++            try {
++                if (typeof win.current == "Object" && win.current !== null)
++                    ww.wrapMessageLayerInstance(win.current);
++            } catch (e) {}
++            try {
++                if (typeof win.historyLayer == "Object" && win.historyLayer !== null)
++                    ww.wrapHistoryLayerInstance(win.historyLayer);
++            } catch (e) {}
++            try {
++                if (typeof win.tagHandlers == "Object" && win.tagHandlers !== null &&
++                    typeof win.tagHandlers.ch == "Object" &&
++                    typeof win.__krkr_ww_tagChWrapped == "undefined") {
++                    win.__krkr_ww_tagChWrapped = true;
++                    win.__krkr_ww_origTagCh = win.tagHandlers.ch;
++                    win.tagHandlers.ch = (function(elm) {
++                        var ww = global.__krkr_ww;
++                        try {
++                            if (typeof this.current == "Object" && this.current !== null &&
++                                typeof this.current.__krkr_ww_wrapped == "undefined")
++                                ww.wrapMessageLayerInstance(this.current);
++                            if (typeof this.currentWithBack != "undefined" && this.currentWithBack &&
++                                typeof this.current == "Object" && this.current !== null &&
++                                typeof this.current.comp == "Object" && this.current.comp !== null &&
++                                typeof this.current.comp.__krkr_ww_wrapped == "undefined")
++                                ww.wrapMessageLayerInstance(this.current.comp);
++                            if (typeof this.historyLayer == "Object" && this.historyLayer !== null &&
++                                typeof this.historyLayer.__krkr_ww_wrapped == "undefined")
++                                ww.wrapHistoryLayerInstance(this.historyLayer);
++                        } catch (e) {}
++                        return this.__krkr_ww_origTagCh(elm);
++                    }) incontextof win;
++                }
++            } catch (e) {}
++        },
++        install: function() {
++            var ww = global.__krkr_ww;
++            try {
++                if (typeof global.MessageLayer == "Object" && global.MessageLayer !== null &&
++                    typeof global.MessageLayer.processCh == "Object" &&
++                    typeof ww.origClsCh == "undefined") {
++                    ww.origClsCh = global.MessageLayer.processCh;
++                    global.MessageLayer.processCh = function(ch) {
++                        return global.__krkr_ww.runProcessCh(this, ch, true);
++                    };
++                }
++            } catch (e) {}
++            try {
++                if (typeof global.HistoryLayer == "Object" && global.HistoryLayer !== null &&
++                    typeof global.HistoryLayer.store == "Object" &&
++                    typeof ww.origClsStore == "undefined") {
++                    ww.origClsStore = global.HistoryLayer.store;
++                    global.HistoryLayer.store = function(ch) {
++                        return global.__krkr_ww.runHistoryStore(this, ch, true);
++                    };
++                }
++            } catch (e) {}
++            if (typeof global.kag == "Object" && global.kag !== null)
++                ww.wrapWindow(global.kag);
++            if (typeof global.__krkr_ww_mainWindow == "Object" && global.__krkr_ww_mainWindow !== null)
++                ww.wrapWindow(global.__krkr_ww_mainWindow);
++        }
++    ];
++    global.__krkr_ww.install();
++}
++)KRKR_WW";
++
++static void TVPInstallWordWrapHook()
++{
++    const char* env = std::getenv("KRKR_WORD_WRAP");
++    if (env && env[0] == '0')
++        return;
++
++    iTJSDispatch2* global =
++        TVPScriptEngine ? TVPScriptEngine->GetGlobalNoAddRef() : nullptr;
++    if (!global)
++        return;
++
++    bool setMainWindow = false;
++    if (TVPMainWindow)
++    {
++        if (iTJSDispatch2* owner = TVPMainWindow->GetOwnerNoAddRef())
++        {
++            tTJSVariant val(owner, owner);
++            if (TJS_SUCCEEDED(global->PropSet(TJS_MEMBERENSURE, TJS_N("__krkr_ww_mainWindow"),
++                                              nullptr, &val, global)))
++                setMainWindow = true;
++        }
++    }
++
++    try
++    {
++        TVPExecuteScript(ttstr(kTVPWordWrapHookScript));
++    }
++    catch (...)
++    {
++    }
++
++    if (setMainWindow)
++    {
++        global->DeleteMember(0, TJS_N("__krkr_ww_mainWindow"), nullptr, global);
++    }
++}
++//---------------------------------------------------------------------------
+ // TVPExecuteStartupScript
+ //---------------------------------------------------------------------------
+ void TVPExecuteStartupScript()
+@@ -1117,6 +1874,7 @@ void TVPExecuteStartupScript()
+         catch (...)
+         {
+         }
++        TVPInstallWordWrapHook();
+     }
+     TJS_CONVERT_TO_TJS_EXCEPTION
+ }
+diff --git a/core/script/tjsNativeKAGParser.cpp b/core/script/tjsNativeKAGParser.cpp
+index bc4b7a0..6a97a46 100644
+--- a/core/script/tjsNativeKAGParser.cpp
++++ b/core/script/tjsNativeKAGParser.cpp
+@@ -19,8 +19,48 @@
+ #include "TVPMsg.h"
+ #include "TVPPlugin.h"
+ #include "TVPTrans.h"
++#include <cstdlib>
+ #include <vector>
+ 
++namespace
++{
++bool TVPWordWrapEnabled()
++{
++    const char* env = std::getenv("KRKR_WORD_WRAP");
++    return !(env && env[0] == '0');
++}
++
++bool TVPIsWesternWordCode(tjs_uint32 c)
++{
++    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
++           (c >= 0x00C0 && c <= 0x024F) || (c >= 0x0370 && c <= 0x052F);
++}
++
++bool TVPShouldInsertSpaceAcrossEOL(const ttstr& lastCh, const tjs_char* nextLine)
++{
++    if (!TVPWordWrapEnabled() || lastCh.IsEmpty() || !nextLine || nextLine[0] == 0)
++        return false;
++    if (nextLine[0] == TJS_N(';') || nextLine[0] == TJS_N('*') || nextLine[0] == TJS_N('@') ||
++        nextLine[0] == TJS_N(' ') || nextLine[0] == TJS_N('\t'))
++        return false;
++    if (nextLine[0] == TJS_N('[') && nextLine[1] != TJS_N('['))
++        return false;
++
++    const tjs_uint32 prev = TJS_utf8_to_unicode(lastCh.c_str());
++    const bool prevOk =
++        TVPIsWesternWordCode(prev) || prev == '.' || prev == ',' || prev == '!' || prev == '?' ||
++        prev == ';' || prev == ':' || prev == ')' || prev == ']' || prev == '}' || prev == '"' ||
++        prev == '\'' || prev == 0x2019 || prev == 0x201D || prev == 0x2026 || prev == '%';
++    if (!prevOk)
++        return false;
++
++    const tjs_uint32 next = TJS_utf8_to_unicode(nextLine);
++    const bool nextOk = TVPIsWesternWordCode(next) || next == '"' || next == '\'' || next == '(' ||
++                        next == '[' || next == 0x2018 || next == 0x201C;
++    return nextOk;
++}
++} // namespace
++
+ namespace TJS
+ {
+ ttstr TJSMapGlobalStringMap(const ttstr& string);
+@@ -437,6 +477,7 @@ void tTJSNI_KAGParser::Invalidate()
+ //---------------------------------------------------------------------------
+ void tTJSNI_KAGParser::operator=(const tTJSNI_KAGParser& ref)
+ {
++    LastCh.Clear();
+     // copy Macros
+     {
+         tTJSVariant src(ref.Macros, ref.Macros);
+@@ -732,6 +773,7 @@ void tTJSNI_KAGParser::StoreBoolStackToDic(iTJSDispatch2* dic,
+ void tTJSNI_KAGParser::Restore(iTJSDispatch2* dic)
+ {
+     // restore status from "dic"
++    LastCh.Clear();
+     tTJSVariant val;
+     //	tjs_error er;
+ 
+@@ -1010,6 +1052,7 @@ void tTJSNI_KAGParser::Rewind()
+ void tTJSNI_KAGParser::BreakConditionAndMacro()
+ {
+     // break condition state and macro recording
++    LastCh.Clear();
+     RecordingMacro = false;
+     ExcludeLevel = -1;
+     ExcludeLevelStack.clear();
+@@ -1405,6 +1448,8 @@ iTJSDispatch2* tTJSNI_KAGParser::_GetNextTag()
+ 
+     // pretty a nasty code.
+ parse_start:
++    ttstr prev_ch = LastCh;
++    LastCh.Clear();
+ 
+     if (CurLine >= LineCount)
+         return NULL;
+@@ -1440,8 +1485,11 @@ parse_start:
+         tjs_int tagstartpos = CurPos;
+ 
+         if (!LineBufferUsing && CurPos == 0)
++        {
++            prev_ch.Clear();
+             if (!SkipCommentOrLabel())
+                 return NULL;
++        }
+ 
+         if (!IgnoreCR)
+         {
+@@ -1496,13 +1544,38 @@ parse_start:
+                 // normal character
+                 int chLen = utf8_char_len(CurLineStr + CurPos);
+                 TagLine = CurLine;
++                bool is_ch = false;
++                ttstr ch_str;
+ 
+                 if (chLen == 0)
+                 {
+                     // line ended
++                    bool insert_space = false;
++                    if (IgnoreCR && !RecordingMacro && ExcludeLevel == -1 && Lines &&
++                        CurLine + 1 < LineCount && !prev_ch.IsEmpty() &&
++                        TVPShouldInsertSpaceAcrossEOL(prev_ch, Lines[CurLine + 1].Start))
++                    {
++                        insert_space = true;
++                    }
+                     CurLine++;
+                     CurPos = 0;
+                     LineBufferUsing = false;
++                    if (insert_space)
++                    {
++                        CurLineStr = Lines[CurLine].Start;
++                        static tTJSVariant tag_val(TJS_N("ch"));
++                        static ttstr text_name(TJSMapGlobalStringMap(TJS_N("text")));
++                        ttstr sp_str(TJS_N(" "));
++                        tTJSVariant sp_val(sp_str);
++                        DicObj->PropSetByVS(TJS_MEMBERENSURE, __tag_name.AsVariantStringNoAddRef(),
++                                            &tag_val, DicObj);
++                        DicObj->PropSetByVS(TJS_MEMBERENSURE, text_name.AsVariantStringNoAddRef(),
++                                            &sp_val, DicObj);
++                        LastCh = sp_str;
++                        DicObj->AddRef();
++                        return DicObj;
++                    }
++                    prev_ch.Clear();
+                     continue;
+                 }
+                 else if (chLen == 1 && CurLineStr[CurPos] == TJS_N('\t'))
+@@ -1512,10 +1585,12 @@ parse_start:
+                 }
+                 else if (chLen > 0 && CurLineStr[CurPos] != TJS_N('\n'))
+                 {
++                    is_ch = true;
++                    ch_str = ttstr(CurLineStr + CurPos, chLen);
+                     static tTJSVariant tag_val(TJS_N("ch"));
+                     DicObj->PropSetByVS(TJS_MEMBERENSURE, __tag_name.AsVariantStringNoAddRef(),
+                                         &tag_val, DicObj);
+-                    tTJSVariant ch_val(ttstr(CurLineStr + CurPos, chLen));
++                    tTJSVariant ch_val(ch_str);
+                     static ttstr text_name(TJSMapGlobalStringMap(TJS_N("text")));
+                     DicObj->PropSetByVS(TJS_MEMBERENSURE, text_name.AsVariantStringNoAddRef(),
+                                         &ch_val, DicObj);
+@@ -1525,7 +1600,7 @@ parse_start:
+                         if (chLen == 1 && CurLineStr[CurPos] == TJS_N('['))
+                             RecordingMacroStr += TJS_N("[[");
+                         else
+-                            RecordingMacroStr += ttstr(CurLineStr + CurPos, chLen);
++                            RecordingMacroStr += ch_str;
+                     }
+                 }
+                 else
+@@ -1544,6 +1619,8 @@ parse_start:
+ 
+                 if (!RecordingMacro && ExcludeLevel == -1)
+                 {
++                    if (is_ch)
++                        LastCh = ch_str;
+                     DicObj->AddRef();
+                     return DicObj;
+                 }
+@@ -2332,6 +2409,48 @@ iTJSDispatch2* tTJSNI_KAGParser::GetNextTag()
+     return _GetNextTag();
+ }
+ //---------------------------------------------------------------------------
++ttstr tTJSNI_KAGParser::GetCurLineRest() const
++{
++    if (!CurLineStr)
++        return ttstr();
++    if (!LineBufferUsing && (!Lines || CurLine < 0 || CurLine >= LineCount))
++        return ttstr();
++    const tjs_char* p = CurLineStr;
++    if (CurPos > 0)
++    {
++        size_t off = 0;
++        const size_t limit = static_cast<size_t>(CurPos);
++        while (off < limit && p[off] != 0)
++            off++;
++        p += off;
++    }
++    size_t len = TJS_strlen(p);
++    bool continued = false;
++    if (!IgnoreCR && len > 0 && p[len - 1] == TJS_N('\\'))
++    {
++        len--;
++        continued = true;
++    }
++    else if (IgnoreCR && len == 0)
++    {
++        continued = true;
++    }
++    ttstr result(p, static_cast<tjs_int>(len));
++    if (continued && len == 0 && !LineBufferUsing && Lines && CurLine + 1 < LineCount)
++    {
++        const tjs_char* next = Lines[CurLine + 1].Start;
++        if (next && next[0] != 0 && next[0] != TJS_N(';') && next[0] != TJS_N('*') &&
++            next[0] != TJS_N('@'))
++        {
++            size_t nlen = TJS_strlen(next);
++            if (!IgnoreCR && nlen > 0 && next[nlen - 1] == TJS_N('\\'))
++                nlen--;
++            result = ttstr(next, static_cast<tjs_int>(nlen));
++        }
++    }
++    return result;
++}
++//---------------------------------------------------------------------------
+ iTJSDispatch2* tTJSNI_KAGParser::GetMacroTopNoAddRef() const
+ {
+     if (MacroArgStackDepth == 0)
+@@ -2550,6 +2669,28 @@ TJS_DENY_NATIVE_PROP_SETTER
+ }
+ TJS_END_NATIVE_PROP_DECL(curLineStr)
+ //----------------------------------------------------------------------
++TJS_BEGIN_NATIVE_PROP_DECL(curLineRest){TJS_BEGIN_NATIVE_PROP_GETTER{
++    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this, /*var. type*/ tTJSNI_KAGParser);
++*result = _this->GetCurLineRest();
++return TJS_S_OK;
++}
++TJS_END_NATIVE_PROP_GETTER
++
++TJS_DENY_NATIVE_PROP_SETTER
++}
++TJS_END_NATIVE_PROP_DECL(curLineRest)
++//----------------------------------------------------------------------
++TJS_BEGIN_NATIVE_PROP_DECL(lastCh){TJS_BEGIN_NATIVE_PROP_GETTER{
++    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this, /*var. type*/ tTJSNI_KAGParser);
++*result = _this->GetLastCh();
++return TJS_S_OK;
++}
++TJS_END_NATIVE_PROP_GETTER
++
++TJS_DENY_NATIVE_PROP_SETTER
++}
++TJS_END_NATIVE_PROP_DECL(lastCh)
++//----------------------------------------------------------------------
+ TJS_BEGIN_NATIVE_PROP_DECL(processSpecialTags){TJS_BEGIN_NATIVE_PROP_GETTER{
+     TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this, /*var. type*/ tTJSNI_KAGParser);
+ *result = (tjs_int)_this->GetProcessSpecialTags();
+diff --git a/core/script/tjsNativeKAGParser.h b/core/script/tjsNativeKAGParser.h
+index c7f2259..bf88b76 100644
+--- a/core/script/tjsNativeKAGParser.h
++++ b/core/script/tjsNativeKAGParser.h
+@@ -247,6 +247,7 @@ private:
+ 
+     // KAGParserEx extends
+     bool MultiLineTagEnabled;
++    ttstr LastCh;
+ 
+ public:
+     void operator=(const tTJSNI_KAGParser& ref);
+@@ -310,6 +311,8 @@ public:
+     tjs_int GetCurLine() const { return CurLine; }
+     tjs_int GetCurPos() const { return CurPos; }
+     const tjs_char* GetCurLineStr() const { return CurLineStr; }
++    ttstr GetCurLineRest() const;
++    const ttstr& GetLastCh() const { return LastCh; }
+ 
+     void SetProcessSpecialTags(bool b) { ProcessSpecialTags = b; }
+     bool GetProcessSpecialTags() const { return ProcessSpecialTags; }
+diff --git a/plugins/ExtKAGParser/ExtKAGParser.cpp b/plugins/ExtKAGParser/ExtKAGParser.cpp
+index 0f7c884..2f709d4 100644
+--- a/plugins/ExtKAGParser/ExtKAGParser.cpp
++++ b/plugins/ExtKAGParser/ExtKAGParser.cpp
+@@ -22,6 +22,46 @@
+ #include "TVPEvent.h"
+ 
+ #include "ExtKAGParser.hpp"
++#include <cstdlib>
++
++namespace
++{
++bool TVPExtWordWrapEnabled()
++{
++    const char* env = std::getenv("KRKR_WORD_WRAP");
++    return !(env && env[0] == '0');
++}
++
++bool TVPExtIsWesternWordCode(tjs_uint32 c)
++{
++    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
++           (c >= 0x00C0 && c <= 0x024F) || (c >= 0x0370 && c <= 0x052F);
++}
++
++bool TVPExtShouldInsertSpaceAcrossEOL(const ttstr& lastCh, const tjs_char* nextLine)
++{
++    if (!TVPExtWordWrapEnabled() || lastCh.IsEmpty() || !nextLine || nextLine[0] == 0)
++        return false;
++    if (nextLine[0] == TJS_N(';') || nextLine[0] == TJS_N('*') || nextLine[0] == TJS_N('@') ||
++        nextLine[0] == TJS_N(' ') || nextLine[0] == TJS_N('\t'))
++        return false;
++    if (nextLine[0] == TJS_N('[') && nextLine[1] != TJS_N('['))
++        return false;
++
++    const tjs_uint32 prev = TJS_utf8_to_unicode(lastCh.c_str());
++    const bool prevOk =
++        TVPExtIsWesternWordCode(prev) || prev == '.' || prev == ',' || prev == '!' || prev == '?' ||
++        prev == ';' || prev == ':' || prev == ')' || prev == ']' || prev == '}' || prev == '"' ||
++        prev == '\'' || prev == 0x2019 || prev == 0x201D || prev == 0x2026 || prev == '%';
++    if (!prevOk)
++        return false;
++
++    const tjs_uint32 next = TJS_utf8_to_unicode(nextLine);
++    const bool nextOk = TVPExtIsWesternWordCode(next) || next == '"' || next == '\'' ||
++                        next == '(' || next == '[' || next == 0x2018 || next == 0x201C;
++    return nextOk;
++}
++} // namespace
+ 
+ //---------------------------------------------------------------------------
+ /*
+@@ -443,6 +483,7 @@ void tTJSNI_ExtKAGParser::operator=(const tTJSNI_ExtKAGParser& ref)
+ 
+     // copy ParamMacros
+     ParamMacros.Assign(ref.ParamMacros.GetDicNoAddRef()); // GetDicNoAddRef() is const
++    LastCh.Clear();
+ 
+     // copy MacroArgs
+     {
+@@ -798,6 +839,7 @@ void tTJSNI_ExtKAGParser::StoreBoolStackToDic(iTJSDispatch2* dic,
+ //---------------------------------------------------------------------------
+ void tTJSNI_ExtKAGParser::Restore(iTJSDispatch2* dic)
+ {
++    LastCh.Clear();
+     if (DebugLevel > tkdlVerbose)
+         TVPAddLog(TJS_N("Invoking: KAGParser::Restore()"));
+ 
+@@ -1174,6 +1216,7 @@ void tTJSNI_ExtKAGParser::Rewind()
+ //---------------------------------------------------------------------------
+ void tTJSNI_ExtKAGParser::BreakConditionAndMacro()
+ {
++    LastCh.Clear();
+     if (DebugLevel > tkdlVerbose)
+         TVPAddLog(TJS_N("Invoking: BreakConditionAndMacro()"));
+ 
+@@ -2197,6 +2240,9 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::_GetNextTag()
+     static ttstr __exp_name(TJSMapGlobalStringMap(TJS_N("exp")));
+     static ttstr __name(TJSMapGlobalStringMap(TJS_N("name")));
+ 
++    ttstr prev_ch = LastCh;
++    LastCh.Clear();
++
+     while (true)
+     {
+     parse_start:
+@@ -2224,6 +2270,7 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::_GetNextTag()
+ 
+         if (!LineBufferUsing && CurPos == 0) // If this is pure new line
+         {
++            prev_ch.Clear();
+             if (!SkipCommentOrLabel()) // this also processes [iscript]-[endscript], and set
+                                        // CurLineStr
+                 return NULL;
+@@ -2235,7 +2282,27 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::_GetNextTag()
+         {
+             if (IgnoreCR)
+             {
++                bool insert_space = false;
++                if (!RecordingMacro && NeedToDoThisTag() && Lines && CurLine + 1 < LineCount &&
++                    !prev_ch.IsEmpty() &&
++                    TVPExtShouldInsertSpaceAcrossEOL(prev_ch, Lines[CurLine + 1].Start))
++                {
++                    insert_space = true;
++                }
+                 GoToNextLine();
++                if (insert_space)
++                {
++                    CurLineStr = Lines[CurLine].Start;
++                    static tTJSVariant tag_val(TJS_N("ch"));
++                    static ttstr text_name(TJSMapGlobalStringMap(TJS_N("text")));
++                    ttstr sp_str(TJS_N(" "));
++                    tTJSVariant sp_val(sp_str);
++                    DicObj.SetProp(__tag_name, tag_val);
++                    DicObj.SetProp(text_name, sp_val);
++                    LastCh = sp_str;
++                    return DicObj.GetDic();
++                }
++                prev_ch.Clear();
+                 continue;
+             }
+ 
+@@ -2330,9 +2397,11 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::_GetNextTag()
+             {
+                 static tTJSVariant tag_val(TJS_N("ch"));
+                 DicObj.SetProp(__tag_name, tag_val);
+-                tTJSVariant ch_val(ttstr(chstart, chLen));
++                ttstr ch_str(chstart, chLen);
++                tTJSVariant ch_val(ch_str);
+                 static ttstr text_name(TJSMapGlobalStringMap(TJS_N("text")));
+                 DicObj.SetProp(text_name, ch_val);
++                LastCh = ch_str;
+ 
+                 return DicObj.GetDic(); // We need AddRef() here
+             }
+@@ -3344,6 +3413,48 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::GetNextTag()
+     return _GetNextTag();
+ }
+ //---------------------------------------------------------------------------
++ttstr tTJSNI_ExtKAGParser::GetCurLineRest() const
++{
++    if (!CurLineStr)
++        return ttstr();
++    if (!LineBufferUsing && (!Lines || CurLine < 0 || CurLine >= LineCount))
++        return ttstr();
++    const tjs_char* p = CurLineStr;
++    if (CurPos > 0)
++    {
++        size_t off = 0;
++        const size_t limit = static_cast<size_t>(CurPos);
++        while (off < limit && p[off] != 0)
++            off++;
++        p += off;
++    }
++    size_t len = TJS_strlen(p);
++    bool continued = false;
++    if (!IgnoreCR && len > 0 && p[len - 1] == TJS_N('\\'))
++    {
++        len--;
++        continued = true;
++    }
++    else if (IgnoreCR && len == 0)
++    {
++        continued = true;
++    }
++    ttstr result(p, static_cast<tjs_int>(len));
++    if (continued && len == 0 && !LineBufferUsing && Lines && CurLine + 1 < LineCount)
++    {
++        const tjs_char* next = Lines[CurLine + 1].Start;
++        if (next && next[0] != 0 && next[0] != TJS_N(';') && next[0] != TJS_N('*') &&
++            next[0] != TJS_N('@'))
++        {
++            size_t nlen = TJS_strlen(next);
++            if (!IgnoreCR && nlen > 0 && next[nlen - 1] == TJS_N('\\'))
++                nlen--;
++            result = ttstr(next, static_cast<tjs_int>(nlen));
++        }
++    }
++    return result;
++}
++//---------------------------------------------------------------------------
+ tTJSDic& tTJSNI_ExtKAGParser::GetMacroTopNoAddRef() const
+ {
+     if (MacroArgStackDepth == 0)
+@@ -3562,6 +3673,28 @@ TJS_DENY_NATIVE_PROP_SETTER
+ }
+ TJS_END_NATIVE_PROP_DECL(curLineStr)
+ //----------------------------------------------------------------------
++TJS_BEGIN_NATIVE_PROP_DECL(curLineRest){TJS_BEGIN_NATIVE_PROP_GETTER{
++    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this, /*var. type*/ tTJSNI_ExtKAGParser);
++*result = _this->GetCurLineRest();
++return TJS_S_OK;
++}
++TJS_END_NATIVE_PROP_GETTER
++
++TJS_DENY_NATIVE_PROP_SETTER
++}
++TJS_END_NATIVE_PROP_DECL(curLineRest)
++//----------------------------------------------------------------------
++TJS_BEGIN_NATIVE_PROP_DECL(lastCh){TJS_BEGIN_NATIVE_PROP_GETTER{
++    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this, /*var. type*/ tTJSNI_ExtKAGParser);
++*result = _this->GetLastCh();
++return TJS_S_OK;
++}
++TJS_END_NATIVE_PROP_GETTER
++
++TJS_DENY_NATIVE_PROP_SETTER
++}
++TJS_END_NATIVE_PROP_DECL(lastCh)
++//----------------------------------------------------------------------
+ TJS_BEGIN_NATIVE_PROP_DECL(processSpecialTags){TJS_BEGIN_NATIVE_PROP_GETTER{
+     TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this, /*var. type*/ tTJSNI_ExtKAGParser);
+ *result = (tjs_int)_this->GetProcessSpecialTags();
+diff --git a/plugins/ExtKAGParser/ExtKAGParser.hpp b/plugins/ExtKAGParser/ExtKAGParser.hpp
+index da0f425..fad9962 100644
+--- a/plugins/ExtKAGParser/ExtKAGParser.hpp
++++ b/plugins/ExtKAGParser/ExtKAGParser.hpp
+@@ -287,6 +287,7 @@ private:
+ 	// ExtKAGParser extends
+ 	bool MultiLineTagEnabled;
+ 	bool NumericMacroArgumentsEnabled;
++	ttstr LastCh;
+ 
+ public:
+         void operator=(const tTJSNI_ExtKAGParser& ref);
+@@ -374,6 +375,8 @@ public:
+ 	tjs_int GetCurLine() const { return CurLine; }
+ 	tjs_int GetCurPos() const { return CurPos; }
+ 	const tjs_char* GetCurLineStr() const { return CurLineStr; }
++	ttstr GetCurLineRest() const;
++	const ttstr& GetLastCh() const { return LastCh; }
+ 
+ 	void SetProcessSpecialTags(bool b) { ProcessSpecialTags = b; }
+ 	bool GetProcessSpecialTags() const { return ProcessSpecialTags; }
+diff --git a/plugins/KAGParserEx/KAGParserEx.cpp b/plugins/KAGParserEx/KAGParserEx.cpp
+index f3fa92b..9f176b9 100644
+--- a/plugins/KAGParserEx/KAGParserEx.cpp
++++ b/plugins/KAGParserEx/KAGParserEx.cpp
+@@ -1,5 +1,45 @@
+ #include "tjsCommHead.h"
+ #include "KAGParserEx.hpp"
++#include <cstdlib>
++
++namespace
++{
++bool TVPExWordWrapEnabled()
++{
++    const char* env = std::getenv("KRKR_WORD_WRAP");
++    return !(env && env[0] == '0');
++}
++
++bool TVPExIsWesternWordCode(tjs_uint32 c)
++{
++    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
++           (c >= 0x00C0 && c <= 0x024F) || (c >= 0x0370 && c <= 0x052F);
++}
++
++bool TVPExShouldInsertSpaceAcrossEOL(const ttstr& lastCh, const tjs_char* nextLine)
++{
++    if (!TVPExWordWrapEnabled() || lastCh.IsEmpty() || !nextLine || nextLine[0] == 0)
++        return false;
++    if (nextLine[0] == TJS_N(';') || nextLine[0] == TJS_N('*') || nextLine[0] == TJS_N('@') ||
++        nextLine[0] == TJS_N(' ') || nextLine[0] == TJS_N('\t'))
++        return false;
++    if (nextLine[0] == TJS_N('[') && nextLine[1] != TJS_N('['))
++        return false;
++
++    const tjs_uint32 prev = TJS_utf8_to_unicode(lastCh.c_str());
++    const bool prevOk =
++        TVPExIsWesternWordCode(prev) || prev == '.' || prev == ',' || prev == '!' || prev == '?' ||
++        prev == ';' || prev == ':' || prev == ')' || prev == ']' || prev == '}' || prev == '"' ||
++        prev == '\'' || prev == 0x2019 || prev == 0x201D || prev == 0x2026 || prev == '%';
++    if (!prevOk)
++        return false;
++
++    const tjs_uint32 next = TJS_utf8_to_unicode(nextLine);
++    const bool nextOk = TVPExIsWesternWordCode(next) || next == '"' || next == '\'' ||
++                        next == '(' || next == '[' || next == 0x2018 || next == 0x201C;
++    return nextOk;
++}
++} // namespace
+ 
+ #include "tjsHashSearch.h"
+ #include "TVPStorage.h"
+@@ -468,6 +508,7 @@ void tTJSNI_KAGParserEX::Invalidate()
+ //---------------------------------------------------------------------------
+ void tTJSNI_KAGParserEX::operator=(const tTJSNI_KAGParserEX& ref)
+ {
++    LastCh.Clear();
+     // copy Macros
+     {
+         tTJSVariant src(ref.Macros, ref.Macros);
+@@ -765,6 +806,7 @@ void tTJSNI_KAGParserEX::StoreBoolStackToDic(iTJSDispatch2* dic,
+ void tTJSNI_KAGParserEX::Restore(iTJSDispatch2* dic)
+ {
+     // restore status from "dic"
++    LastCh.Clear();
+     tTJSVariant val;
+     //	tjs_error er;
+ 
+@@ -1050,6 +1092,7 @@ void tTJSNI_KAGParserEX::Rewind()
+ void tTJSNI_KAGParserEX::BreakConditionAndMacro()
+ {
+     // break condition state and macro recording
++    LastCh.Clear();
+     RecordingMacro = false;
+     ExcludeLevel = -1;
+     ExcludeLevelStack.clear();
+@@ -1669,6 +1712,8 @@ iTJSDispatch2* tTJSNI_KAGParserEX::GetNextTag()
+ 
+     // pretty a nasty code.
+ parse_start:
++    ttstr prev_ch = LastCh;
++    LastCh.Clear();
+ 
+     if (CurLine >= LineCount)
+         return NULL;
+@@ -1705,8 +1750,11 @@ parse_start:
+         tjs_int tagstartpos = CurPos;
+ 
+         if (!LineBufferUsing && CurPos == 0)
++        {
++            prev_ch.Clear();
+             if (!SkipCommentOrLabel())
+                 return NULL;
++        }
+ 
+         if (!IgnoreCR)
+         {
+@@ -1758,13 +1806,34 @@ parse_start:
+                 // normal character
+                 int chLen = utf8_char_len(CurLineStr + CurPos);
+                 TagLine = CurLine;
++                bool is_ch = false;
++                ttstr ch_str;
+ 
+                 if (chLen == 0)
+                 {
+                     // line ended
++                    bool insert_space = false;
++                    if (IgnoreCR && !RecordingMacro && ExcludeLevel == -1 && Lines &&
++                        CurLine + 1 < LineCount && !prev_ch.IsEmpty() &&
++                        TVPExShouldInsertSpaceAcrossEOL(prev_ch, Lines[CurLine + 1].Start))
++                    {
++                        insert_space = true;
++                    }
+                     CurLine++;
+                     CurPos = 0;
+                     LineBufferUsing = false;
++                    if (insert_space)
++                    {
++                        CurLineStr = Lines[CurLine].Start;
++                        static tTJSVariant tag_val(TJS_N("ch"));
++                        ttstr sp_str(TJS_N(" "));
++                        tTJSVariant sp_val(sp_str);
++                        args.add(__tag_name, tag_val);
++                        args.add(__text_name, sp_val);
++                        LastCh = sp_str;
++                        return args.getReturn();
++                    }
++                    prev_ch.Clear();
+                     continue;
+                 }
+                 else if (chLen == 1 && CurLineStr[CurPos] == TJS_N('\t'))
+@@ -1774,8 +1843,10 @@ parse_start:
+                 }
+                 else if (chLen > 0 && CurLineStr[CurPos] != TJS_N('\n'))
+                 {
++                    is_ch = true;
++                    ch_str = ttstr(CurLineStr + CurPos, chLen);
+                     static tTJSVariant tag_val(TJS_N("ch"));
+-                    tTJSVariant ch_val(ttstr(CurLineStr + CurPos, chLen));
++                    tTJSVariant ch_val(ch_str);
+                     args.add(__tag_name, tag_val);
+                     args.add(__text_name, ch_val);
+                     if (RecordingMacro)
+@@ -1783,7 +1854,7 @@ parse_start:
+                         if (chLen == 1 && CurLineStr[CurPos] == TJS_N('['))
+                             RecordingMacroStr += TJS_N("[[");
+                         else
+-                            RecordingMacroStr += ttstr(CurLineStr + CurPos, chLen);
++                            RecordingMacroStr += ch_str;
+                     }
+                 }
+                 else
+@@ -1801,6 +1872,8 @@ parse_start:
+ 
+                 if (!RecordingMacro && ExcludeLevel == -1)
+                 {
++                    if (is_ch)
++                        LastCh = ch_str;
+                     return args.getReturn();
+                 }
+                 continue;
+@@ -2576,6 +2649,48 @@ iTJSDispatch2* tTJSNI_KAGParserEX::GetMacroTopNoAddRef() const
+     return MacroArgs[MacroArgStackDepth - 1].dic;
+ }
+ //---------------------------------------------------------------------------
++ttstr tTJSNI_KAGParserEX::GetCurLineRest() const
++{
++    if (!CurLineStr)
++        return ttstr();
++    if (!LineBufferUsing && (!Lines || CurLine < 0 || CurLine >= LineCount))
++        return ttstr();
++    const tjs_char* p = CurLineStr;
++    if (CurPos > 0)
++    {
++        size_t off = 0;
++        const size_t limit = static_cast<size_t>(CurPos);
++        while (off < limit && p[off] != 0)
++            off++;
++        p += off;
++    }
++    size_t len = TJS_strlen(p);
++    bool continued = false;
++    if (!IgnoreCR && len > 0 && p[len - 1] == TJS_N('\\'))
++    {
++        len--;
++        continued = true;
++    }
++    else if (IgnoreCR && len == 0)
++    {
++        continued = true;
++    }
++    ttstr result(p, static_cast<tjs_int>(len));
++    if (continued && len == 0 && !LineBufferUsing && Lines && CurLine + 1 < LineCount)
++    {
++        const tjs_char* next = Lines[CurLine + 1].Start;
++        if (next && next[0] != 0 && next[0] != TJS_N(';') && next[0] != TJS_N('*') &&
++            next[0] != TJS_N('@'))
++        {
++            size_t nlen = TJS_strlen(next);
++            if (!IgnoreCR && nlen > 0 && next[nlen - 1] == TJS_N('\\'))
++                nlen--;
++            result = ttstr(next, static_cast<tjs_int>(nlen));
++        }
++    }
++    return result;
++}
++//---------------------------------------------------------------------------
+ 
+ //---------------------------------------------------------------------------
+ // tTJSNC_KAGParser : KAGParser TJS native class
+@@ -2802,6 +2917,30 @@ TJS_DENY_NATIVE_PROP_SETTER
+ }
+ TJS_END_NATIVE_PROP_DECL(curLineStr)
+ //----------------------------------------------------------------------
++TJS_BEGIN_NATIVE_PROP_DECL(curLineRest){
++    TJS_BEGIN_NATIVE_PROP_GETTER{TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
++                                                         /*var. type*/ tTJSNI_KAGParserEX);
++*result = _this->GetCurLineRest();
++return TJS_S_OK;
++}
++TJS_END_NATIVE_PROP_GETTER
++
++TJS_DENY_NATIVE_PROP_SETTER
++}
++TJS_END_NATIVE_PROP_DECL(curLineRest)
++//----------------------------------------------------------------------
++TJS_BEGIN_NATIVE_PROP_DECL(lastCh){
++    TJS_BEGIN_NATIVE_PROP_GETTER{TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
++                                                         /*var. type*/ tTJSNI_KAGParserEX);
++*result = _this->GetLastCh();
++return TJS_S_OK;
++}
++TJS_END_NATIVE_PROP_GETTER
++
++TJS_DENY_NATIVE_PROP_SETTER
++}
++TJS_END_NATIVE_PROP_DECL(lastCh)
++//----------------------------------------------------------------------
+ TJS_BEGIN_NATIVE_PROP_DECL(processSpecialTags){
+     TJS_BEGIN_NATIVE_PROP_GETTER{TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
+                                                          /*var. type*/ tTJSNI_KAGParserEX);
+diff --git a/plugins/KAGParserEx/KAGParserEx.hpp b/plugins/KAGParserEx/KAGParserEx.hpp
+index 22aa7cf..1388442 100644
+--- a/plugins/KAGParserEx/KAGParserEx.hpp
++++ b/plugins/KAGParserEx/KAGParserEx.hpp
+@@ -283,6 +283,7 @@ private:
+ 
+     // KAGParserEx extends
+     bool MultiLineTagEnabled;
++    ttstr LastCh;
+ 
+ public:
+     void operator=(const tTJSNI_KAGParserEX& ref);
+@@ -352,6 +353,8 @@ public:
+     tjs_int GetCurLine() const { return CurLine; }
+     tjs_int GetCurPos() const { return CurPos; }
+     const tjs_char* GetCurLineStr() const { return CurLineStr; }
++    ttstr GetCurLineRest() const;
++    const ttstr& GetLastCh() const { return LastCh; }
+ 
+     void SetProcessSpecialTags(bool b) { ProcessSpecialTags = b; }
+     bool GetProcessSpecialTags() const { return ProcessSpecialTags; }

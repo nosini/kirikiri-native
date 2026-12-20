@@ -67,6 +67,22 @@ layout is only needed for unpacked and translated trees.
   subtracts `pSprite->xPos/yPos` and divides by `scale`; the compositor sets
   those for the letterbox and menu-bar inset. Subtracting the bar height again
   in the SDL event path moves every click one bar height too high.
+- **Word wrapping in KAG3 dialogue and backlog.** Standard KAG3
+  `MessageLayer.processCh` and `HistoryLayer.store` receive one character at a
+  time and wrap as soon as the character crosses `relinexpos` / `relinePos`,
+  applying only Japanese kinsoku rules (`wwFollowing`/`wwLeading`), and
+  `ignoreCR = true` concatenates consecutive `.ks` source lines without adding
+  a space. English and other Latin-script translations therefore split words
+  mid-word at the right margin and press words together across `.ks` line
+  breaks. `patches/word-wrap.patch` exposes `curLineRest` and `lastCh` on
+  `KAGParser` (and `KAGParserEx`/`ExtKAGParser`) at the exact UTF-8 byte offset,
+  emits a single space across `ignoreCR` line joins between Western text and
+  the next Western word, and hooks `MessageLayer.processCh`,
+  `HistoryLayer.store`, and `tagHandlers.ch` after startup (catching
+  late-allocated or subclassed message layers too) to measure the upcoming word
+  before drawing it and break cleanly at word boundaries (spaces,
+  hyphens/dashes, ellipses) while leaving CJK text, vertical text, em-dashes,
+  and `autoReturn = false` untouched. Set `KRKR_WORD_WRAP=0` to disable it.
 - **Font initialisation crash.** `TVPApplication::StartApplication()` calls
   `TVPInitFontNames()` *before* `TVPInitializeBaseSystems()`, which registers
   the storage media. `GetResourceStream("DroidSansFallback.ttf")` then

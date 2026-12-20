@@ -21,6 +21,7 @@ tools/xp3extract.py      XP3 unpacker (v1/v2, zlib, adler-XOR releases)
 patches/window-menu.patch SDL3 menu bar for Window.menu (engine source)
 patches/krkrsdl3-build-menu.patch adds it to the Linux build
 patches/mouse-wheel.patch  wheel direction and position fix (engine source)
+patches/word-wrap.patch    word wrapping for KAG3 dialogue and backlog (engine source)
 docs/port-notes.md       engine findings, bugs, and why the tree is flat
 ```
 
@@ -114,7 +115,7 @@ On openSUSE Tumbleweed:
 
 ```
 sudo zypper install -y automake libtool nasm yasm autoconf-archive \
-    pkgconf-pkg-config zip unzip cmake ninja git gcc-c++
+    pkgconf-pkg-config zip unzip cmake ninja git gcc-c++ libdecor-devel
 VCPKG_ROOT=~/vcpkg ./build/build-engine.sh
 ```
 
@@ -204,6 +205,19 @@ the scroll amount where the cursor position belongs. With the patch, scrolling
 up sends a positive delta, as in Win32's `WM_MOUSEWHEEL`, and the event carries
 the cursor position in game coordinates. Fractional touchpad deltas are added
 up into whole 120-unit notches.
+
+`word-wrap.patch` adds Western word wrapping for KAG3 dialogue (`MessageLayer`)
+and backlog (`HistoryLayer`). Standard KAG3 wraps character by character using
+Japanese kinsoku rules, which splits Latin-script words across lines whenever
+text reaches the right margin, and `ignoreCR` joins consecutive `.ks` lines
+without inserting a space. The patch exposes UTF-8-aware line lookahead on
+`KAGParser` (`curLineRest`, `lastCh`, including `KAGParserEx` and
+`ExtKAGParser`), inserts a space across `ignoreCR` line joins between Western
+text/punctuation and the next Western word, and hooks `MessageLayer.processCh`,
+`HistoryLayer.store`, and `tagHandlers.ch` after startup so words move as a
+whole to the next line without leading spaces. CJK text, vertical text,
+em-dashes, and layers with `autoReturn` disabled are left unchanged. Set
+`KRKR_WORD_WRAP=0` to disable it for a title that handles wrapping itself.
 
 ## Licensing
 
