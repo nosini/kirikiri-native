@@ -7,8 +7,11 @@
 # baseline commit that a shallow clone does not contain.
 set -euo pipefail
 
-# The patches in patches/ are made against this krkrsdl3_build revision.
+# The patches in patches/ are made against these mirrored krkrsdl3 revisions.
+KRKRSDL3_BUILD_URL=${KRKRSDL3_BUILD_URL:-https://github.com/nosini/krkrsdl3_build}
+KRKRSDL3_CPP_URL=${KRKRSDL3_CPP_URL:-https://github.com/nosini/krkrsdl3}
 KRKRSDL3_BUILD_REV=23be2f0b20810824744dbf3ec8f2f1859b52e33f
+KRKRSDL3_CPP_REV=78ed4992f43543bf19272117db7889d0bd2dc307
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$here/build/out}
@@ -26,15 +29,29 @@ if [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
 fi
 
 if [ ! -d "$out/krkrsdl3_build/.git" ]; then
-    git clone --recursive https://github.com/krkrsdl3/krkrsdl3_build "$out/krkrsdl3_build"
+    git clone "$KRKRSDL3_BUILD_URL" "$out/krkrsdl3_build"
 fi
 
 if [ "$(git -C "$out/krkrsdl3_build" rev-parse HEAD)" != "$KRKRSDL3_BUILD_REV" ]; then
     if [ -z "$(git -C "$out/krkrsdl3_build" status --porcelain)" ]; then
         git -C "$out/krkrsdl3_build" checkout --detach "$KRKRSDL3_BUILD_REV"
-        git -C "$out/krkrsdl3_build" submodule update --init --recursive
     else
         echo "note: $out/krkrsdl3_build has local changes; not changing its revision" >&2
+    fi
+fi
+
+# .gitmodules in krkrsdl3_build points at the removed upstream URL, so clone
+# cpp from the mirror directly instead of using git submodule update.
+if [ ! -e "$out/krkrsdl3_build/cpp/.git" ]; then
+    rmdir "$out/krkrsdl3_build/cpp" 2>/dev/null || true
+    git clone "$KRKRSDL3_CPP_URL" "$out/krkrsdl3_build/cpp"
+fi
+
+if [ "$(git -C "$out/krkrsdl3_build/cpp" rev-parse HEAD)" != "$KRKRSDL3_CPP_REV" ]; then
+    if [ -z "$(git -C "$out/krkrsdl3_build/cpp" status --porcelain)" ]; then
+        git -C "$out/krkrsdl3_build/cpp" checkout --detach "$KRKRSDL3_CPP_REV"
+    else
+        echo "note: $out/krkrsdl3_build/cpp has local changes; not changing its revision" >&2
     fi
 fi
 

@@ -1,7 +1,7 @@
 # kirikiri-native
 
 Native Linux runtime for KiriKiri visual novels, built from
-[krkrsdl3](https://github.com/krkrsdl3/krkrsdl3) (an SDL3 port of KiriKiriZ),
+[krkrsdl3](https://github.com/nosini/krkrsdl3) (an SDL3 port of KiriKiriZ),
 with the tooling to unpack, prepare and launch KiriKiri games without Proton.
 
 Nothing here is game data. `dist/krkrsdl3` is the compiled engine; the game
